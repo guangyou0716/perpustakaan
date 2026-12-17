@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Catalogue · perpustakaan{% endblock %}
+{% block content %}
+<h1>Catalogue</h1>
+<form class="search" method="get" action="/" role="search">
+  <label for="q">Search by title, author or ISBN</label>
+  <div class="search-row">
+    <input id="q" name="q" type="search" value="{{ q }}" maxlength="100" autocomplete="off">
+    <button type="submit">Search</button>
+    {% if q %}<a class="clear" href="/">Clear</a>{% endif %}
+  </div>
+</form>
+
+<p class="totals" role="status">
+  {% if q %}Results for “{{ q }}”: {% endif %}
+  {{ totals.titles }} {{ "title" if totals.titles == 1 else "titles" }},
+  {{ totals.available }} of {{ totals.copies }} {{ "copy" if totals.copies == 1 else "copies" }} on the shelf
+</p>
+
+{% if rows %}
+<div class="table-wrap">
+<table>
+  <caption class="vh">Catalogue titles</caption>
+  <thead>
+    <tr>
+      <th scope="col">Title</th>
+      <th scope="col">Author</th>
+      <th scope="col">Language</th>
+      <th scope="col" class="num">Available</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <th scope="row">{{ r.title }}{% if r.isbn %}<span class="isbn">ISBN {{ r.isbn }}</span>{% endif %}</th>
+      <td>{{ r.author }}</td>
+      <td lang="{{ r.language }}">{{ languages[r.language] }}</td>
+      <td class="num">
+        {% if r.copies == 0 %}
+          <span class="pill none">no copies</span>
+        {% elif r.available == 0 %}
+          <span class="pill out">all {{ r.copies }} on loan</span>
+        {% else %}
+          <span class="pill in">{{ r.available }} of {{ r.copies }}</span>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">{% if q %}No titles match “{{ q }}”.{% else %}The catalogue is empty.{% endif %}</p>
+{% endif %}
+{% endblock %}
