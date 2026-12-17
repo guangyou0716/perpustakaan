@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ruff + pytest (Python 3.13)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - name: install (locked)
+        run: uv sync --locked
+      - name: ruff
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - name: pytest
+        run: uv run pytest -q
+      - name: smoke test the server with the demo library
+        run: |
+          uv run python -m perpustakaan --seed --port 8765 > server.log 2>&1 &
+          for i in $(seq 1 50); do curl -fsS http://127.0.0.1:8765/healthz && break; sleep 0.2; done
+          test "$(curl -sS http://127.0.0.1:8765/healthz)" = ok
+          curl -fsS http://127.0.0.1:8765/ | grep -q "10 titles"
+          curl -fsS "http://127.0.0.1:8765/?q=kancil" | grep -q "Kisah Sang Kancil"
+          curl -fsS http://127.0.0.1:8765/static/app.css | grep -q -- "--brand"
+      - name: server log
+        if: failure()
+        run: cat server.log || true
