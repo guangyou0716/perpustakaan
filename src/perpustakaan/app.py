@@ -2,41 +2,102 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import os
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
+from urllib.parse import parse_qs, quote, urlencode
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import (
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from perpustakaan import seed
+from perpustakaan import auth, circulation, seed
+from perpustakaan.auth import LOGIN_CSRF_COOKIE, SESSION_COOKIE, Sessions, StaffSession
 from perpustakaan.catalogue import list_titles
+from perpustakaan.circulation import CirculationError
 from perpustakaan.db import make_engine, make_session_factory
 
 HERE = Path(__file__).parent
 MAX_QUERY = 100
+MAX_FORM_FIELD = 40
 
 LANGUAGES = {"ms": "Bahasa Melayu", "en": "English", "zh": "中文", "ta": "தமிழ்"}
 
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "same-origin",
 }
 
+DONE_MESSAGES = {
+    "lent": "Lent {copy} ({title}) to {member}. Due {due}.",
+    "returned": "Returned {copy} ({title}) from {member}.",
+}
 
-def create_app(db_path: str = "perpustakaan.db", seed_demo: bool = False) -> FastAPI:
+
+MAX_FORM_BYTES = 4096
+
+
+async def read_form(request: Request) -> dict[str, str]:
+    """Read a small application/x-www-form-urlencoded body (no python-multipart needed)."""
+    if not request.headers.get("content-type", "").startswith(
+        "application/x-www-form-urlencoded"
+    ):
+        return {}
+    body = await request.body()
+    if len(body) > MAX_FORM_BYTES:
+        return {}
+    parsed = parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
+    return {k: v[0][:200] for k, v in parsed.items()}
+
+
+def safe_next(target: str | None) -> str:
+    """Only allow redirects to staff pages on this site."""
+    if (
+        target
+        and target.startswith("/")
+        and not target.startswith("//")
+        and chr(92) not in target
+        and not any(ord(ch) < 0x20 for ch in target)
+    ):
+        path = target.split("?", 1)[0]
+        if path == "/desk" or path == "/members" or path.startswith("/members/"):
+            return target
+    return "/desk"
+
+
+def create_app(
+    db_path: str = "perpustakaan.db",
+    seed_demo: bool = False,
+    staff_password_hash: str | None = None,
+    session_secret: bytes | None = None,
+    today: Callable[[], date] = date.today,
+) -> FastAPI:
     engine = make_engine(db_path)
     sessions = make_session_factory(engine)
+    if staff_password_hash is None:
+        staff_password_hash = os.environ.get("PERPUSTAKAAN_STAFF_PASSWORD_HASH") or None
+    if staff_password_hash is not None and not auth.valid_hash_format(
+        staff_password_hash
+    ):
+        raise ValueError(
+            "PERPUSTAKAAN_STAFF_PASSWORD_HASH is not a hash made by "
+            "'python -m perpustakaan hash-password'"
+        )
+    staff_sessions = Sessions(session_secret)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if seed_demo:
             with sessions() as s:
-                seed.load(s, date.today())
+                seed.load(s, today())
         yield
         engine.dispose()
 
@@ -48,6 +109,7 @@ def create_app(db_path: str = "perpustakaan.db", seed_demo: bool = False) -> Fas
         openapi_url=None,
     )
     app.state.sessions = sessions
+    app.state.staff_enabled = staff_password_hash is not None
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals["languages"] = LANGUAGES
@@ -57,7 +119,54 @@ def create_app(db_path: str = "perpustakaan.db", seed_demo: bool = False) -> Fas
         response = await call_next(request)
         for k, v in SECURITY_HEADERS.items():
             response.headers.setdefault(k, v)
+        if request.url.path.startswith(("/desk", "/members", "/staff")):
+            response.headers.setdefault("Cache-Control", "no-store")
         return response
+
+    def staff_session(request: Request) -> StaffSession | None:
+        return staff_sessions.read(request.cookies.get(SESSION_COOKIE))
+
+    def render(
+        request: Request,
+        name: str,
+        context: dict,
+        status_code: int = 200,
+        staff: StaffSession | None = None,
+    ) -> HTMLResponse:
+        context = {
+            "staff": staff,
+            "staff_enabled": app.state.staff_enabled,
+            "csrf": staff.csrf if staff else "",
+            **context,
+        }
+        return templates.TemplateResponse(
+            request, name, context, status_code=status_code
+        )
+
+    def to_login(request: Request) -> RedirectResponse:
+        target = request.url.path
+        if request.url.query:
+            target += "?" + request.url.query
+        return RedirectResponse(
+            "/staff/login?" + urlencode({"next": target}), status_code=303
+        )
+
+    def csrf_failed(request: Request, staff: StaffSession | None) -> HTMLResponse:
+        return render(
+            request,
+            "message.html",
+            {
+                "heading": "Form expired",
+                "message": "This form could not be verified. Go back, reload the page and try again.",
+            },
+            status_code=403,
+            staff=staff,
+        )
+
+    def secure_cookie(request: Request) -> bool:
+        return request.url.scheme == "https"
+
+    # ---- public catalogue -------------------------------------------------
 
     @app.get("/healthz", response_class=PlainTextResponse)
     def healthz() -> str:
@@ -75,8 +184,272 @@ def create_app(db_path: str = "perpustakaan.db", seed_demo: bool = False) -> Fas
             "copies": sum(r.copies for r in rows),
             "available": sum(r.available for r in rows),
         }
-        return templates.TemplateResponse(
-            request, "catalogue.html", {"rows": rows, "q": q, "totals": totals}
+        return render(
+            request,
+            "catalogue.html",
+            {"rows": rows, "q": q, "totals": totals},
+            staff=staff_session(request),
         )
+
+    # ---- staff sign-in ----------------------------------------------------
+
+    def login_page(
+        request: Request,
+        next_url: str,
+        error: str | None = None,
+        status_code: int = 200,
+    ) -> HTMLResponse:
+        token = request.cookies.get(LOGIN_CSRF_COOKIE) or auth.new_token()
+        response = render(
+            request,
+            "login.html",
+            {"login_csrf": token, "next": next_url, "error": error},
+            status_code=status_code,
+        )
+        response.set_cookie(
+            LOGIN_CSRF_COOKIE,
+            token,
+            httponly=True,
+            samesite="lax",
+            secure=secure_cookie(request),
+            max_age=3600,
+        )
+        return response
+
+    @app.get("/staff/login", response_class=HTMLResponse)
+    def login_form(request: Request, next: str = Query("/desk", max_length=200)):
+        if staff_session(request) is not None:
+            return RedirectResponse(safe_next(next), status_code=303)
+        return login_page(request, safe_next(next))
+
+    @app.post("/staff/login", response_class=HTMLResponse)
+    async def login(request: Request):
+        form = await read_form(request)
+        password = form.get("password", "")
+        csrf_token = form.get("csrf_token", "")
+        next = form.get("next", "/desk")[:200]
+        next_url = safe_next(next)
+        if not auth.tokens_match(csrf_token, request.cookies.get(LOGIN_CSRF_COOKIE)):
+            return csrf_failed(request, None)
+        if staff_password_hash is None:
+            return login_page(
+                request,
+                next_url,
+                "Staff sign-in is not set up on this server.",
+                status_code=403,
+            )
+        if not auth.verify_password(password, staff_password_hash):
+            return login_page(request, next_url, "Wrong password.", status_code=200)
+        cookie, _ = staff_sessions.issue()
+        response = RedirectResponse(next_url, status_code=303)
+        response.set_cookie(
+            SESSION_COOKIE,
+            cookie,
+            httponly=True,
+            samesite="lax",
+            secure=secure_cookie(request),
+            max_age=auth.SESSION_SECONDS,
+        )
+        response.delete_cookie(LOGIN_CSRF_COOKIE)
+        return response
+
+    @app.post("/staff/logout")
+    async def logout(request: Request):
+        csrf_token = (await read_form(request)).get("csrf_token", "")
+        staff = staff_session(request)
+        if staff is None:
+            return RedirectResponse("/", status_code=303)
+        if not auth.tokens_match(csrf_token, staff.csrf):
+            return csrf_failed(request, staff)
+        response = RedirectResponse("/", status_code=303)
+        response.delete_cookie(SESSION_COOKIE)
+        return response
+
+    # ---- members ----------------------------------------------------------
+
+    @app.get("/members", response_class=HTMLResponse)
+    def members(request: Request):
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        day = today()
+        with sessions() as s:
+            rows = circulation.list_members(s, day)
+        return render(
+            request, "members.html", {"rows": rows, "today": day}, staff=staff
+        )
+
+    @app.get("/members/{member_no}", response_class=HTMLResponse)
+    def member_detail(request: Request, member_no: str):
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        day = today()
+        member_no = circulation.normalise(member_no, circulation.MAX_MEMBER_NO)
+        with sessions() as s:
+            member = circulation.find_member(s, member_no)
+            loans = circulation.open_loans_for_member(s, member.id) if member else []
+            if member is not None:
+                s.expunge_all()
+        if member is None:
+            return render(
+                request,
+                "message.html",
+                {
+                    "heading": "Member not found",
+                    "message": f"No member has the number {member_no}.",
+                },
+                status_code=404,
+                staff=staff,
+            )
+        overdue = sum(1 for loan in loans if loan.due_on < day)
+        return render(
+            request,
+            "member.html",
+            {"member": member, "loans": loans, "overdue": overdue, "today": day},
+            staff=staff,
+        )
+
+    # ---- lending desk -----------------------------------------------------
+
+    def desk_page(
+        request: Request,
+        staff: StaffSession,
+        *,
+        member_no: str = "",
+        barcode: str = "",
+        return_barcode: str = "",
+        lend_error: str | None = None,
+        return_error: str | None = None,
+        done: str | None = None,
+        status_code: int = 200,
+    ) -> HTMLResponse:
+        day = today()
+        member = None
+        member_loans: list = []
+        lookup_error = None
+        copy = None
+        copy_loan = None
+        with sessions() as s:
+            if member_no:
+                member_no = circulation.normalise(member_no, circulation.MAX_MEMBER_NO)
+                member = circulation.find_member(s, member_no)
+                if member is None:
+                    lookup_error = f"No member has the number {member_no}."
+                else:
+                    member_loans = circulation.open_loans_for_member(s, member.id)
+            if return_barcode and not return_error:
+                key = circulation.normalise(return_barcode, circulation.MAX_BARCODE)
+                copy = circulation.find_copy(s, key)
+                if copy is not None:
+                    copy_loan = circulation.open_loan_for_copy(s, copy.id)
+            s.expunge_all()
+        overdue = sum(1 for loan in member_loans if loan.due_on < day)
+        return render(
+            request,
+            "desk.html",
+            {
+                "today": day,
+                "member_no": member_no,
+                "barcode": barcode,
+                "return_barcode": return_barcode,
+                "member": member,
+                "member_loans": member_loans,
+                "overdue": overdue,
+                "lookup_error": lookup_error,
+                "copy": copy,
+                "copy_loan": copy_loan,
+                "lend_error": lend_error,
+                "return_error": return_error,
+                "done": done,
+            },
+            status_code=status_code,
+            staff=staff,
+        )
+
+    @app.get("/desk", response_class=HTMLResponse)
+    def desk(
+        request: Request,
+        member: str = Query("", max_length=MAX_FORM_FIELD),
+        copy: str = Query("", max_length=MAX_FORM_FIELD),
+        done: str = Query("", max_length=20),
+        c: str = Query("", max_length=MAX_FORM_FIELD),
+        m: str = Query("", max_length=MAX_FORM_FIELD),
+        due: str = Query("", max_length=10),
+    ):
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        message = None
+        if done in DONE_MESSAGES and c:
+            with sessions() as s:
+                found = circulation.find_copy(
+                    s, circulation.normalise(c, circulation.MAX_BARCODE)
+                )
+                title = found.title.title if found else ""
+            message = DONE_MESSAGES[done].format(copy=c, title=title, member=m, due=due)
+        return desk_page(
+            request, staff, member_no=member, return_barcode=copy, done=message
+        )
+
+    @app.post("/desk/lend", response_class=HTMLResponse)
+    async def desk_lend(request: Request):
+        form = await read_form(request)
+        member_no = form.get("member_no", "")[:MAX_FORM_FIELD]
+        barcode = form.get("barcode", "")[:MAX_FORM_FIELD]
+        csrf_token = form.get("csrf_token", "")
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        if not auth.tokens_match(csrf_token, staff.csrf):
+            return csrf_failed(request, staff)
+        try:
+            with sessions() as s:
+                loan = circulation.lend(s, member_no, barcode, today())
+                params = {
+                    "done": "lent",
+                    "c": loan.copy.barcode,
+                    "m": loan.member.member_no,
+                    "due": loan.due_on.isoformat(),
+                    "member": loan.member.member_no,
+                }
+        except CirculationError as exc:
+            return desk_page(
+                request,
+                staff,
+                member_no=member_no,
+                barcode=barcode,
+                lend_error=str(exc),
+                status_code=200,
+            )
+        return RedirectResponse("/desk?" + urlencode(params, quote_via=quote), 303)
+
+    @app.post("/desk/return", response_class=HTMLResponse)
+    async def desk_return(request: Request):
+        form = await read_form(request)
+        barcode = form.get("barcode", "")[:MAX_FORM_FIELD]
+        csrf_token = form.get("csrf_token", "")
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        if not auth.tokens_match(csrf_token, staff.csrf):
+            return csrf_failed(request, staff)
+        try:
+            with sessions() as s:
+                loan = circulation.return_copy(s, barcode, today())
+                params = {
+                    "done": "returned",
+                    "c": loan.copy.barcode,
+                    "m": loan.member.member_no,
+                }
+        except CirculationError as exc:
+            return desk_page(
+                request,
+                staff,
+                return_barcode=barcode,
+                return_error=str(exc),
+                status_code=200,
+            )
+        return RedirectResponse("/desk?" + urlencode(params, quote_via=quote), 303)
 
     return app

@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Members · perpustakaan{% endblock %}
+{% block content %}
+<h1>Members</h1>
+<p class="totals" role="status">{{ rows | length }} {{ "member" if rows | length == 1 else "members" }}. A loan is overdue when its due date has passed.</p>
+{% if rows %}
+<div class="table-wrap">
+<table>
+  <caption class="vh">Members with their open loans</caption>
+  <thead>
+    <tr>
+      <th scope="col">Member</th>
+      <th scope="col">Name</th>
+      <th scope="col" class="num">On loan</th>
+      <th scope="col" class="num">Overdue</th>
+      <th scope="col">Can borrow</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <th scope="row"><a href="/members/{{ r.member_no }}">{{ r.member_no }}</a></th>
+      <td>{{ r.name }}</td>
+      <td class="num"><span class="lbl">On loan: </span>{{ r.on_loan }} of {{ r.loan_limit }}</td>
+      <td class="num"><span class="lbl">Overdue: </span>{% if r.overdue %}<span class="pill out">{{ r.overdue }}</span>{% else %}0{% endif %}</td>
+      <td>
+        <span class="lbl">Can borrow: </span>
+        {%- if r.overdue %}<span class="pill out">no, overdue loan</span>
+        {% elif r.on_loan >= r.loan_limit %}<span class="pill none">no, at loan limit</span>
+        {% else %}<span class="pill in">yes</span>{% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">There are no members yet.</p>
+{% endif %}
+{% endblock %}

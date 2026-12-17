@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from sqlalchemy import CheckConstraint, ForeignKey, String
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -81,4 +81,17 @@ class Loan(Base):
             "returned_on IS NULL OR returned_on >= lent_on",
             name="ck_loans_returned_after_lent",
         ),
+        # Last line of defence: the database itself refuses a second open loan for one copy.
+        Index(
+            "uq_loans_open_copy",
+            "copy_id",
+            unique=True,
+            sqlite_where=text("returned_on IS NULL"),
+        ),
     )
+
+
+OPEN_LOAN_INDEX_SQL = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_loans_open_copy "
+    "ON loans (copy_id) WHERE returned_on IS NULL"
+)

@@ -1,18 +1,31 @@
 # perpustakaan
 
 A lending desk for small community libraries, school resource centres (*pusat sumber sekolah*) and reading
-corners. This first version shows the **catalogue**: every title with how many of its copies are on the shelf,
-and a search by title, author or ISBN.
+corners. It shows the **catalogue** (every title with how many of its copies are on the shelf, and a search by
+title, author or ISBN). After staff sign-in it also has a **lending desk** for lending and returning copies and
+a **members** list showing who can borrow.
 
-> Status: early MVP. Working now: catalogue with availability and search. Not built yet: members, lending and
-> returns, renewals, overdue list, holds, staff sign-in. There is no hosted demo (it is a server app with a
-> SQLite database); run it locally as below.
+> Status: early MVP. Working now: catalogue with availability and search, staff sign-in, members, lending and
+> returns with the lending rules below. Not built yet: renewals, overdue list, holds. There is no hosted demo
+> (it is a server app with a SQLite database); run it locally as below.
 
 ## Screenshots
 
 | Catalogue (desktop) | Catalogue (phone, 390 px) |
 |---|---|
 | ![Catalogue page on desktop: ten made-up titles with author, language and how many copies are on the shelf](docs/catalogue-desktop.png) | ![Catalogue page on a phone: each title shown as a card with author, language and availability](docs/catalogue-mobile.png) |
+
+| Lending desk (desktop) | Lending desk (phone, 390 px) |
+|---|---|
+| ![Lending desk on desktop: forms to lend a copy, return a copy, look up a copy and show a member's loans](docs/desk-desktop.png) | ![Lending desk on a phone: the lend, return and member sections stacked](docs/desk-mobile.png) |
+
+| Members (desktop) | Members (phone, 390 px) |
+|---|---|
+| ![Members list on desktop: each made-up member with loans out of their limit, overdue loans and whether they can borrow](docs/members-desktop.png) | ![Members list on a phone: each member as a card with labelled loan counts](docs/members-mobile.png) |
+
+| Member with an overdue loan | Staff sign-in |
+|---|---|
+| ![Member page: one copy on loan, overdue, and a note that the member cannot borrow until it is returned](docs/member-detail-desktop.png) | ![Staff sign-in page with a password field](docs/login-desktop.png) |
 
 ## Run
 
@@ -25,6 +38,18 @@ uv run python -m perpustakaan --seed     # http://127.0.0.1:8000, data in ./perp
 empty. `--db PATH`, `--host` and `--port` change the database file and listen address. The server listens on
 `127.0.0.1` only by default.
 
+The catalogue is public. The lending desk and members pages need staff sign-in, which is **off until a staff
+password is set** (there is no default password):
+
+```sh
+# Set a real staff password: prints a scrypt hash; put it in the environment, never in the repo.
+uv run python -m perpustakaan hash-password
+PERPUSTAKAAN_STAFF_PASSWORD_HASH='<printed hash>' uv run python -m perpustakaan --seed
+
+# Local demo only: a random staff password is printed at startup. Refused unless listening on localhost.
+uv run python -m perpustakaan --seed --dev-staff
+```
+
 ## What the catalogue shows
 
 - One row per title: title, ISBN if it has one, author, language (Bahasa Melayu, English, 中文, தமிழ்) and
@@ -35,10 +60,35 @@ empty. `--db PATH`, `--host` and `--port` change the database file and listen ad
   characters, not as wildcards. The search is a plain GET form, so it works without JavaScript and the result
   page can be bookmarked.
 
+## Lending desk and members
+
+- **Staff sign-in** (`/staff/login`): one staff password, checked against a scrypt hash from
+  `PERPUSTAKAAN_STAFF_PASSWORD_HASH`. A successful sign-in sets a signed session cookie (HMAC-SHA256,
+  `HttpOnly`, `SameSite=Lax`, `Secure` on HTTPS, 8 hours). The signing key is random for each server
+  start, so a restart signs staff out. `/desk`, `/members` and `/members/<member no>` redirect to the
+  sign-in page when not signed in. Every POST form (sign-in, sign-out, lend, return) carries a CSRF token that
+  is checked on the server. After sign-in the browser only goes on to `/desk` or a members page on this site.
+- **Members** (`/members`): each member with copies on loan out of their loan limit, how many are overdue,
+  and whether they can borrow. A member's page lists their current loans with lent and due dates.
+- **Lending desk** (`/desk`): lend a copy (member number + copy barcode), return a copy (barcode), look up
+  whether a copy is on the shelf or who has it, and show a member's loans with a Return button per copy.
+  A refused lend or return shows the reason next to the form.
+
+Lending rules:
+
+- A copy is on loan to at most one member. The checks and the new loan are saved in one transaction that takes
+  SQLite's write lock (`BEGIN IMMEDIATE`), and a partial unique index (`loans(copy_id) WHERE returned_on IS
+  NULL`) makes the database refuse a second open loan for the same copy. Databases created by the first version
+  get the index when the app starts.
+- A member can have at most their loan limit on loan (default 3).
+- A member with an overdue loan (due date before today) cannot borrow until it is returned. A loan due today is
+  not overdue.
+- The due date is the loan date + 14 days.
+
 ## Data
 
 Tables: `titles`, `copies` (one barcode each), `members` and `loans` (a loan is open while `returned_on` is
-empty). SQLite checks the language, the member loan limit (1 to 20) and that due and return dates are not before
+empty). A partial unique index allows only one open loan per copy. SQLite checks the language, the member loan limit (1 to 20) and that due and return dates are not before
 the loan date. All demo titles, authors, members and ISBNs are invented; the ISBNs use the made-up prefix
 `9780000000`.
 
@@ -57,7 +107,7 @@ uv run pytest -q
 ```
 
 CI runs the same checks on Python 3.13 and smoke-tests the server with the demo library (`/healthz`, the
-catalogue, a search and the stylesheet).
+catalogue, a search and the stylesheet), and checks that the desk redirects to staff sign-in.
 
 ## License
 

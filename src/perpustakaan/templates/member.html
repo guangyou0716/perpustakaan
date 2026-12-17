@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}{{ member.member_no }} · Members · perpustakaan{% endblock %}
+{% block content %}
+<p><a href="/members">← All members</a></p>
+<h1>{{ member.name }} <span class="sub">{{ member.member_no }}</span></h1>
+<p class="totals">
+  {{ loans | length }} of {{ member.loan_limit }} allowed loans out{% if overdue %}, <strong>{{ overdue }} overdue</strong>{% endif %}.
+  {% if overdue %}Cannot borrow until the overdue {{ "loan is" if overdue == 1 else "loans are" }} returned.
+  {% elif loans | length >= member.loan_limit %}Cannot borrow: at the loan limit.
+  {% else %}Can borrow {{ member.loan_limit - loans | length }} more.{% endif %}
+</p>
+<p><a class="button-link" href="/desk?member={{ member.member_no }}">Open at the lending desk</a></p>
+{% if loans %}
+<div class="table-wrap">
+<table>
+  <caption class="vh">Copies on loan to {{ member.member_no }}</caption>
+  <thead>
+    <tr>
+      <th scope="col">Copy</th>
+      <th scope="col">Title</th>
+      <th scope="col">Lent</th>
+      <th scope="col">Due</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for loan in loans %}
+    <tr>
+      <th scope="row">{{ loan.copy.barcode }}</th>
+      <td>{{ loan.copy.title.title }}</td>
+      <td>{{ loan.lent_on.isoformat() }}</td>
+      <td>{{ loan.due_on.isoformat() }} {% if loan.due_on < today %}<span class="pill out">overdue</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">No copies on loan.</p>
+{% endif %}
+{% endblock %}
