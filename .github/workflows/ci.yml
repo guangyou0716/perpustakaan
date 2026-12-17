@@ -36,6 +36,8 @@ jobs:
           curl -fsS http://127.0.0.1:8765/ | grep -q "10 titles"
           curl -fsS "http://127.0.0.1:8765/?q=kancil" | grep -q "Kisah Sang Kancil"
           curl -fsS http://127.0.0.1:8765/static/app.css | grep -q -- "--brand"
+          test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:8765/desk)" = "303 http://127.0.0.1:8765/staff/login?next=%2Fdesk"
+          curl -fsS http://127.0.0.1:8765/staff/login | grep -q "Staff sign-in is not set up"
       - name: server log
         if: failure()
         run: cat server.log || true

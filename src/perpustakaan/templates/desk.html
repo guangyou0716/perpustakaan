@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}Lending desk · perpustakaan{% endblock %}
+{% block content %}
+<h1>Lending desk</h1>
+<p class="totals">Today is {{ today.isoformat() }}. Loans are due 14 days after the loan date.</p>
+{% if done %}<p class="success" role="status">{{ done }}</p>{% endif %}
+
+<div class="desk-grid">
+<section class="card" aria-labelledby="lend-h">
+  <h2 id="lend-h">Lend a copy</h2>
+  {% if lend_error %}<p class="error" role="alert" id="lend-error">{{ lend_error }}</p>{% endif %}
+  <form method="post" action="/desk/lend" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label for="member_no">Member number</label>
+    <input id="member_no" name="member_no" value="{{ member_no }}" maxlength="40" autocomplete="off" required{% if lend_error %} aria-describedby="lend-error"{% endif %}>
+    <label for="barcode">Copy barcode</label>
+    <input id="barcode" name="barcode" value="{{ barcode }}" maxlength="40" autocomplete="off" required{% if lend_error %} aria-describedby="lend-error"{% endif %}>
+    <button type="submit">Lend</button>
+  </form>
+</section>
+
+<section class="card" aria-labelledby="return-h">
+  <h2 id="return-h">Return a copy</h2>
+  {% if return_error %}<p class="error" role="alert" id="return-error">{{ return_error }}</p>{% endif %}
+  <form method="post" action="/desk/return" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label for="return_barcode">Copy barcode</label>
+    <input id="return_barcode" name="barcode" value="{{ return_barcode if return_error else '' }}" maxlength="40" autocomplete="off" required{% if return_error %} aria-describedby="return-error"{% endif %}>
+    <button type="submit">Return</button>
+  </form>
+  <form method="get" action="/desk" class="stack lookup">
+    {% if member_no %}<input type="hidden" name="member" value="{{ member_no }}">{% endif %}
+    <label for="copy_lookup">Look up a copy</label>
+    <div class="search-row">
+      <input id="copy_lookup" name="copy" value="{{ return_barcode }}" maxlength="40" autocomplete="off">
+      <button type="submit" class="secondary">Look up</button>
+    </div>
+  </form>
+  {% if return_barcode and not return_error %}
+    {% if copy is none %}
+      <p class="notice">No copy has the barcode {{ return_barcode }}.</p>
+    {% elif copy_loan %}
+      <p class="notice">{{ copy.barcode }} ({{ copy.title.title }}) is on loan to
+        <a href="/members/{{ copy_loan.member.member_no }}">{{ copy_loan.member.member_no }}</a>,
+        due {{ copy_loan.due_on.isoformat() }}{% if copy_loan.due_on < today %} <span class="pill out">overdue</span>{% endif %}.</p>
+    {% else %}
+      <p class="notice">{{ copy.barcode }} ({{ copy.title.title }}) is on the shelf.</p>
+    {% endif %}
+  {% endif %}
+</section>
+</div>
+
+<section class="card" aria-labelledby="member-h">
+  <h2 id="member-h">Member's loans</h2>
+  <form method="get" action="/desk" class="search">
+    <label for="member_lookup">Member number</label>
+    <div class="search-row">
+      <input id="member_lookup" name="member" value="{{ member_no }}" maxlength="40" autocomplete="off">
+      <button type="submit" class="secondary">Show loans</button>
+    </div>
+  </form>
+  {% if lookup_error %}<p class="notice">{{ lookup_error }}</p>{% endif %}
+  {% if member %}
+    <p class="totals">
+      <a href="/members/{{ member.member_no }}">{{ member.member_no }}</a> {{ member.name }}:
+      {{ member_loans | length }} of {{ member.loan_limit }} allowed loans out{% if overdue %}, {{ overdue }} overdue{% endif %}.
+    </p>
+    {% if member_loans %}
+    <div class="table-wrap">
+    <table>
+      <caption class="vh">Copies on loan to {{ member.member_no }}</caption>
+      <thead>
+        <tr><th scope="col">Copy</th><th scope="col">Title</th><th scope="col">Due</th><th scope="col"><span class="vh">Action</span></th></tr>
+      </thead>
+      <tbody>
+      {% for loan in member_loans %}
+        <tr>
+          <th scope="row">{{ loan.copy.barcode }}</th>
+          <td>{{ loan.copy.title.title }}</td>
+          <td>{{ loan.due_on.isoformat() }} {% if loan.due_on < today %}<span class="pill out">overdue</span>{% endif %}</td>
+          <td>
+            <form method="post" action="/desk/return" class="inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf }}">
+              <input type="hidden" name="barcode" value="{{ loan.copy.barcode }}">
+              <button type="submit" class="secondary">Return<span class="vh"> {{ loan.copy.barcode }}</span></button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+    <p class="empty">No copies on loan.</p>
+    {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

@@ -11,6 +11,19 @@
   <header class="top">
     <a class="brand" href="/">perpustakaan</a>
     <span class="tag">library lending desk</span>
+    <nav class="nav" aria-label="Main">
+      <a href="/"{% if request.url.path == "/" %} aria-current="page"{% endif %}>Catalogue</a>
+      {% if staff %}
+        <a href="/desk"{% if request.url.path == "/desk" %} aria-current="page"{% endif %}>Desk</a>
+        <a href="/members"{% if request.url.path.startswith("/members") %} aria-current="page"{% endif %}>Members</a>
+        <form method="post" action="/staff/logout" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <button type="submit" class="link-button">Sign out</button>
+        </form>
+      {% else %}
+        <a href="/staff/login"{% if request.url.path == "/staff/login" %} aria-current="page"{% endif %}>Staff sign-in</a>
+      {% endif %}
+    </nav>
   </header>
   <main id="main">
     {% block content %}{% endblock %}
