@@ -141,7 +141,7 @@ the loan date. All demo titles, authors, members and ISBNs are invented; the ISB
 ## Stack
 
 Python 3.13, [FastAPI](https://fastapi.tiangolo.com/), Jinja2 server-rendered pages, SQLAlchemy 2 with SQLite,
-uvicorn. Development: pytest with FastAPI's test client, ruff (lint and format), uv with a lock file.
+uvicorn. Development: pytest with FastAPI's test client, ruff (lint and format), uv with a lock file, and Playwright + `@axe-core/playwright` browser tests.
 
 ## Develop
 
@@ -152,8 +152,16 @@ uv run ruff format --check .
 uv run pytest -q
 ```
 
-CI runs the same checks on Python 3.13 and smoke-tests the server with the demo library (`/healthz`, the
-catalogue, a search and the stylesheet), and checks that the desk redirects to staff sign-in.
+Browser end-to-end and accessibility tests (Playwright + axe-core at 390 px and 1280 px against the real FastAPI server):
+
+```sh
+cd e2e
+npm ci
+npx playwright install chromium
+npx playwright test
+```
+
+CI runs ruff, pytest and a server smoke test on Python 3.13, plus the full Playwright + axe suite at 390 px and 1280 px.
 
 ## License
 
