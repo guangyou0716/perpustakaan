@@ -72,6 +72,9 @@ class Loan(Base):
     lent_on: Mapped[date]
     due_on: Mapped[date]
     returned_on: Mapped[date | None]
+    # 0 or 1: a loan can be renewed once. renewed_on is the day of that renewal.
+    renewed_count: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    renewed_on: Mapped[date | None]
     copy: Mapped[Copy] = relationship(back_populates="loans")
     member: Mapped[Member] = relationship(back_populates="loans")
 
@@ -81,6 +84,7 @@ class Loan(Base):
             "returned_on IS NULL OR returned_on >= lent_on",
             name="ck_loans_returned_after_lent",
         ),
+        CheckConstraint("renewed_count BETWEEN 0 AND 1", name="ck_loans_renewed_once"),
         # Last line of defence: the database itself refuses a second open loan for one copy.
         Index(
             "uq_loans_open_copy",
@@ -94,4 +98,35 @@ class Loan(Base):
 OPEN_LOAN_INDEX_SQL = (
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_loans_open_copy "
     "ON loans (copy_id) WHERE returned_on IS NULL"
+)
+
+# Databases made by I24-1/I24-2 have no renewal columns. create_all does not alter existing
+# tables, so they are added on start. SQLite cannot add a table CHECK with ALTER TABLE, so the
+# "renewed at most once" rule is enforced on old databases by the two triggers below (which are
+# also created on new databases, next to the CHECK).
+LOAN_COLUMNS_SQL = {
+    "renewed_count": (
+        "ALTER TABLE loans ADD COLUMN renewed_count INTEGER NOT NULL DEFAULT 0"
+    ),
+    "renewed_on": "ALTER TABLE loans ADD COLUMN renewed_on DATE",
+}
+
+RENEWED_ONCE_TRIGGERS_SQL = (
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_loans_renewed_once_insert
+    BEFORE INSERT ON loans
+    WHEN NEW.renewed_count < 0 OR NEW.renewed_count > 1
+    BEGIN
+        SELECT RAISE(ABORT, 'a loan can be renewed at most once');
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_loans_renewed_once_update
+    BEFORE UPDATE OF renewed_count ON loans
+    WHEN NEW.renewed_count < 0 OR NEW.renewed_count > 1
+         OR NEW.renewed_count < OLD.renewed_count
+    BEGIN
+        SELECT RAISE(ABORT, 'a loan can be renewed at most once');
+    END
+    """,
 )

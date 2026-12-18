@@ -52,6 +52,7 @@
 
 <section class="card" aria-labelledby="member-h">
   <h2 id="member-h">Member's loans</h2>
+  {% if renew_error %}<p class="error" role="alert">{{ renew_error }}</p>{% endif %}
   <form method="get" action="/desk" class="search">
     <label for="member_lookup">Member number</label>
     <div class="search-row">
@@ -77,13 +78,26 @@
         <tr>
           <th scope="row">{{ loan.copy.barcode }}</th>
           <td>{{ loan.copy.title.title }}</td>
-          <td>{{ loan.due_on.isoformat() }} {% if loan.due_on < today %}<span class="pill out">overdue</span>{% endif %}</td>
+          <td><span class="lbl">Due: </span>{{ loan.due_on.isoformat() }} {% if loan.due_on < today %}<span class="pill out">overdue</span>{% elif loan.renewed_count > 0 %}<span class="pill none">renewed</span>{% endif %}</td>
           <td>
+            <div class="actions">
+            {% if loan.due_on >= today and loan.renewed_count == 0 %}
+            <form method="post" action="/desk/renew" class="inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf }}">
+              <input type="hidden" name="barcode" value="{{ loan.copy.barcode }}">
+              <input type="hidden" name="back" value="/desk?member={{ member.member_no }}">
+              <button type="submit" class="secondary">Renew<span class="vh"> {{ loan.copy.barcode }}</span></button>
+            </form>
+            {% elif loan.renewed_count > 0 and loan.due_on >= today %}
+            <span class="muted-note">Renewed</span>
+            {% endif %}
             <form method="post" action="/desk/return" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf }}">
               <input type="hidden" name="barcode" value="{{ loan.copy.barcode }}">
+              <input type="hidden" name="back" value="/desk?member={{ member.member_no }}">
               <button type="submit" class="secondary">Return<span class="vh"> {{ loan.copy.barcode }}</span></button>
             </form>
+            </div>
           </td>
         </tr>
       {% endfor %}

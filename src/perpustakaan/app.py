@@ -39,6 +39,7 @@ SECURITY_HEADERS = {
 DONE_MESSAGES = {
     "lent": "Lent {copy} ({title}) to {member}. Due {due}.",
     "returned": "Returned {copy} ({title}) from {member}.",
+    "renewed": "Renewed {copy} ({title}) for {member}. New due date {due}.",
 }
 
 
@@ -68,7 +69,7 @@ def safe_next(target: str | None) -> str:
         and not any(ord(ch) < 0x20 for ch in target)
     ):
         path = target.split("?", 1)[0]
-        if path == "/desk" or path == "/members" or path.startswith("/members/"):
+        if path in ("/desk", "/members", "/overdue") or path.startswith("/members/"):
             return target
     return "/desk"
 
@@ -119,7 +120,7 @@ def create_app(
         response = await call_next(request)
         for k, v in SECURITY_HEADERS.items():
             response.headers.setdefault(k, v)
-        if request.url.path.startswith(("/desk", "/members", "/staff")):
+        if request.url.path.startswith(("/desk", "/members", "/staff", "/overdue")):
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 
@@ -133,7 +134,12 @@ def create_app(
         status_code: int = 200,
         staff: StaffSession | None = None,
     ) -> HTMLResponse:
+        overdue_count = None
+        if staff is not None:
+            with sessions() as s:
+                overdue_count = circulation.count_overdue(s, today())
         context = {
+            "overdue_count": overdue_count,
             "staff": staff,
             "staff_enabled": app.state.staff_enabled,
             "csrf": staff.csrf if staff else "",
@@ -279,11 +285,14 @@ def create_app(
             request, "members.html", {"rows": rows, "today": day}, staff=staff
         )
 
-    @app.get("/members/{member_no}", response_class=HTMLResponse)
-    def member_detail(request: Request, member_no: str):
-        staff = staff_session(request)
-        if staff is None:
-            return to_login(request)
+    def member_page(
+        request: Request,
+        staff: StaffSession,
+        member_no: str,
+        *,
+        error: str | None = None,
+        done: str | None = None,
+    ) -> HTMLResponse:
         day = today()
         member_no = circulation.normalise(member_no, circulation.MAX_MEMBER_NO)
         with sessions() as s:
@@ -306,9 +315,130 @@ def create_app(
         return render(
             request,
             "member.html",
-            {"member": member, "loans": loans, "overdue": overdue, "today": day},
+            {
+                "member": member,
+                "loans": loans,
+                "overdue": overdue,
+                "today": day,
+                "error": error,
+                "done": done,
+            },
             staff=staff,
         )
+
+    @app.get("/members/{member_no}", response_class=HTMLResponse)
+    def member_detail(
+        request: Request,
+        member_no: str,
+        done: str = Query("", max_length=20),
+        c: str = Query("", max_length=MAX_FORM_FIELD),
+        m: str = Query("", max_length=MAX_FORM_FIELD),
+        due: str = Query("", max_length=10),
+    ):
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        message = None
+        if done in DONE_MESSAGES and c:
+            with sessions() as s:
+                found = circulation.find_copy(
+                    s, circulation.normalise(c, circulation.MAX_BARCODE)
+                )
+                title = found.title.title if found else ""
+            message = DONE_MESSAGES[done].format(copy=c, title=title, member=m, due=due)
+        return member_page(request, staff, member_no, done=message)
+
+    # ---- renewals and overdue list ----------------------------------------
+
+    def back_target(form: dict[str, str], fallback: str) -> str:
+        """Where to go after a renew or return: the page the form was on, if allowed."""
+        target = form.get("back", "")[:200]
+        if not target:
+            return fallback
+        allowed = safe_next(target)
+        return allowed if allowed == target else fallback
+
+    def action_error(
+        request: Request,
+        staff: StaffSession,
+        back: str,
+        message: str,
+    ) -> HTMLResponse:
+        """Show a refused renew/return on the page the form was on (status 200, role=alert)."""
+        path = back.split("?", 1)[0]
+        if path == "/overdue":
+            return overdue_page(request, staff, error=message)
+        if path.startswith("/members/"):
+            member_no = path[len("/members/") :]
+            response = member_page(request, staff, member_no, error=message)
+            if response.status_code != 404:
+                return response
+        return desk_page(request, staff, renew_error=message)
+
+    @app.post("/desk/renew", response_class=HTMLResponse)
+    async def desk_renew(request: Request):
+        form = await read_form(request)
+        barcode = form.get("barcode", "")[:MAX_FORM_FIELD]
+        csrf_token = form.get("csrf_token", "")
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        if not auth.tokens_match(csrf_token, staff.csrf):
+            return csrf_failed(request, staff)
+        back = back_target(form, "/desk")
+        try:
+            with sessions() as s:
+                loan = circulation.renew(s, barcode, today())
+                params = {
+                    "done": "renewed",
+                    "c": loan.copy.barcode,
+                    "m": loan.member.member_no,
+                    "due": loan.due_on.isoformat(),
+                }
+                member_no = loan.member.member_no
+        except CirculationError as exc:
+            return action_error(request, staff, back, str(exc))
+        target = back.split("?", 1)[0]
+        if target == "/desk":
+            params["member"] = member_no
+        return RedirectResponse(target + "?" + urlencode(params, quote_via=quote), 303)
+
+    def overdue_page(
+        request: Request,
+        staff: StaffSession,
+        *,
+        error: str | None = None,
+        done: str | None = None,
+    ) -> HTMLResponse:
+        day = today()
+        with sessions() as s:
+            rows = circulation.overdue_loans(s, day)
+        return render(
+            request,
+            "overdue.html",
+            {"rows": rows, "today": day, "error": error, "done": done},
+            staff=staff,
+        )
+
+    @app.get("/overdue", response_class=HTMLResponse)
+    def overdue(
+        request: Request,
+        done: str = Query("", max_length=20),
+        c: str = Query("", max_length=MAX_FORM_FIELD),
+        m: str = Query("", max_length=MAX_FORM_FIELD),
+    ):
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        message = None
+        if done in DONE_MESSAGES and c:
+            with sessions() as s:
+                found = circulation.find_copy(
+                    s, circulation.normalise(c, circulation.MAX_BARCODE)
+                )
+                title = found.title.title if found else ""
+            message = DONE_MESSAGES[done].format(copy=c, title=title, member=m, due="")
+        return overdue_page(request, staff, done=message)
 
     # ---- lending desk -----------------------------------------------------
 
@@ -321,6 +451,7 @@ def create_app(
         return_barcode: str = "",
         lend_error: str | None = None,
         return_error: str | None = None,
+        renew_error: str | None = None,
         done: str | None = None,
         status_code: int = 200,
     ) -> HTMLResponse:
@@ -361,6 +492,7 @@ def create_app(
                 "copy_loan": copy_loan,
                 "lend_error": lend_error,
                 "return_error": return_error,
+                "renew_error": renew_error,
                 "done": done,
             },
             status_code=status_code,
@@ -434,6 +566,7 @@ def create_app(
             return to_login(request)
         if not auth.tokens_match(csrf_token, staff.csrf):
             return csrf_failed(request, staff)
+        back = back_target(form, "/desk")
         try:
             with sessions() as s:
                 loan = circulation.return_copy(s, barcode, today())
@@ -443,6 +576,15 @@ def create_app(
                     "m": loan.member.member_no,
                 }
         except CirculationError as exc:
+            path = back.split("?", 1)[0]
+            if path == "/overdue":
+                return overdue_page(request, staff, error=str(exc))
+            if path.startswith("/members/"):
+                response = member_page(
+                    request, staff, path[len("/members/") :], error=str(exc)
+                )
+                if response.status_code != 404:
+                    return response
             return desk_page(
                 request,
                 staff,
@@ -450,6 +592,16 @@ def create_app(
                 return_error=str(exc),
                 status_code=200,
             )
-        return RedirectResponse("/desk?" + urlencode(params, quote_via=quote), 303)
+        target = back.split("?", 1)[0]
+        if target == "/desk":
+            # Keep the member lookup on the desk after a return from the member's loans.
+            member = (
+                back.split("member=", 1)[1].split("&", 1)[0]
+                if "member=" in back
+                else ""
+            )
+            if member:
+                params["member"] = member[:MAX_FORM_FIELD]
+        return RedirectResponse(target + "?" + urlencode(params, quote_via=quote), 303)
 
     return app

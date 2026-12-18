@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Overdue loans · perpustakaan{% endblock %}
+{% block content %}
+<h1>Overdue loans</h1>
+<p class="totals">Today is {{ today.isoformat() }}. A loan is overdue when its due date is before today. Most overdue first.</p>
+{% if done %}<p class="success" role="status">{{ done }}</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if rows %}
+<p class="totals" role="status">{{ rows | length }} overdue {{ "loan" if rows | length == 1 else "loans" }}.</p>
+<div class="table-wrap">
+<table>
+  <caption class="vh">Overdue loans, most overdue first</caption>
+  <thead>
+    <tr>
+      <th scope="col">Member</th>
+      <th scope="col">Title</th>
+      <th scope="col">Lent</th>
+      <th scope="col">Due</th>
+      <th scope="col" class="num">Days overdue</th>
+      <th scope="col"><span class="vh">Action</span></th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <th scope="row"><a href="/members/{{ r.member_no }}">{{ r.member_no }}</a> <span class="isbn">{{ r.member_name }}</span></th>
+      <td><span class="lbl">Title: </span>{{ r.title }} <span class="isbn">Copy {{ r.barcode }}</span></td>
+      <td><span class="lbl">Lent: </span>{{ r.lent_on.isoformat() }}</td>
+      <td><span class="lbl">Due: </span>{{ r.due_on.isoformat() }}{% if r.renewed %} <span class="pill none">renewed</span>{% endif %}</td>
+      <td class="num"><span class="lbl">Days overdue: </span><span class="pill out">{{ r.days_overdue }}</span></td>
+      <td>
+        <form method="post" action="/desk/return" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <input type="hidden" name="barcode" value="{{ r.barcode }}">
+          <input type="hidden" name="back" value="/overdue">
+          <button type="submit" class="secondary">Return<span class="vh"> {{ r.barcode }}</span></button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">No loans are overdue.</p>
+{% endif %}
+{% endblock %}
