@@ -143,6 +143,25 @@ the loan date. All demo titles, authors, members and ISBNs are invented; the ISB
 Python 3.13, [FastAPI](https://fastapi.tiangolo.com/), Jinja2 server-rendered pages, SQLAlchemy 2 with SQLite,
 uvicorn. Development: pytest with FastAPI's test client, ruff (lint and format), uv with a lock file, and Playwright + `@axe-core/playwright` browser tests.
 
+## Run with Docker
+
+The container runs as a non-root user (`uid 10001`) with a read-only root filesystem, a persistent SQLite volume at `/data`, and a built-in `healthcheck` command (no `curl` in the image).
+
+```sh
+# 1. Build the image and generate a staff password hash (optional; without it staff pages stay locked)
+docker compose build
+export PERPUSTAKAAN_STAFF_PASSWORD_HASH="$(docker compose run --rm -T app hash-password <<< 'change-this-password')"
+
+# 2. Start the server on http://127.0.0.1:8000
+docker compose up -d
+```
+
+To pre-load the made-up demo library on first start, run once with `--seed`:
+
+```sh
+docker compose run --rm --service-ports app --host 0.0.0.0 --port 8000 --db /data/perpustakaan.db --seed
+```
+
 ## Develop
 
 ```sh
@@ -161,7 +180,7 @@ npx playwright install chromium
 npx playwright test
 ```
 
-CI runs ruff, pytest and a server smoke test on Python 3.13, plus the full Playwright + axe suite at 390 px and 1280 px.
+CI runs ruff, pytest and a server smoke test on Python 3.13, the full Playwright + axe suite at 390 px and 1280 px, and a Docker build and container smoke test.
 
 ## License
 

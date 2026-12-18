@@ -1,7 +1,10 @@
 """Run the server: python -m perpustakaan [--seed] [--db PATH] [--port N] [--dev-staff].
 
-`python -m perpustakaan hash-password` prints a staff password hash for
-PERPUSTAKAAN_STAFF_PASSWORD_HASH.
+Subcommands:
+- `python -m perpustakaan hash-password` prints a staff password hash for
+  PERPUSTAKAAN_STAFF_PASSWORD_HASH.
+- `python -m perpustakaan healthcheck [--url URL] [--timeout S]` checks /healthz
+  and exits 0 when the server replies `ok` (used by Docker HEALTHCHECK).
 """
 
 from __future__ import annotations
@@ -11,6 +14,9 @@ import getpass
 import os
 import secrets
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import uvicorn
 
@@ -36,11 +42,56 @@ def hash_password_command() -> int:
     return 0
 
 
+def healthcheck_command(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="perpustakaan healthcheck",
+        description="Check the /healthz endpoint and exit 0 when ok.",
+    )
+    parser.add_argument(
+        "--url",
+        default="http://127.0.0.1:8000/healthz",
+        help="healthz URL to check",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=3.0,
+        help="request timeout in seconds (must be > 0)",
+    )
+    args = parser.parse_args(argv)
+    if args.timeout <= 0:
+        print("timeout must be > 0", file=sys.stderr)
+        return 1
+    parsed = urllib.parse.urlparse(args.url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        print("healthcheck URL must be http or https", file=sys.stderr)
+        return 1
+    try:
+        with urllib.request.urlopen(args.url, timeout=args.timeout) as resp:
+            body = resp.read(64).decode("utf-8", errors="replace").strip()
+            if resp.status == 200 and body == "ok":
+                return 0
+            print(
+                f"unhealthy response: status={resp.status} body={body!r}",
+                file=sys.stderr,
+            )
+            return 1
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        print(f"healthcheck failed: {exc}", file=sys.stderr)
+        return 1
+
+
 def main() -> None:
     if sys.argv[1:2] == ["hash-password"]:
         sys.exit(hash_password_command())
+    if sys.argv[1:2] == ["healthcheck"]:
+        sys.exit(healthcheck_command(sys.argv[2:]))
     parser = argparse.ArgumentParser(prog="perpustakaan", description=__doc__)
-    parser.add_argument("--db", default="perpustakaan.db", help="SQLite database file")
+    parser.add_argument(
+        "--db",
+        default=os.environ.get("PERPUSTAKAAN_DB") or "perpustakaan.db",
+        help="SQLite database file (default: PERPUSTAKAAN_DB or perpustakaan.db)",
+    )
     parser.add_argument(
         "--host", default="127.0.0.1", help="listen address (default: localhost only)"
     )
