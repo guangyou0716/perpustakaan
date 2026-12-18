@@ -18,7 +18,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from perpustakaan import auth, circulation, i18n, seed
+from perpustakaan import auth, circulation, csvio, i18n, seed
 from perpustakaan.auth import LOGIN_CSRF_COOKIE, SESSION_COOKIE, Sessions, StaffSession
 from perpustakaan.catalogue import list_titles
 from perpustakaan.circulation import CirculationError
@@ -66,6 +66,36 @@ async def read_form(request: Request) -> dict[str, str]:
     return {k: v[0][:200] for k, v in parsed.items()}
 
 
+MAX_UPLOAD_BYTES = csvio.MAX_CSV_BYTES + 16 * 1024
+MAX_DISPLAY_ERRORS = 20
+
+
+async def read_upload_form(
+    request: Request,
+) -> tuple[dict[str, str], bytes | None, bool]:
+    """Read a CSV import form (multipart/form-data or x-www-form-urlencoded).
+
+    Returns (fields, csv_bytes, oversized).
+    """
+    ctype = request.headers.get("content-type", "")
+    body = await request.body()
+    if len(body) > MAX_UPLOAD_BYTES:
+        return {}, None, True
+    if ctype.startswith("multipart/form-data"):
+        fields, files = csvio.parse_multipart_form(ctype, body)
+        file_bytes = files.get("file")
+        if file_bytes:
+            return fields, file_bytes, False
+        text = fields.get("csv_text", "")
+        return fields, text.encode("utf-8") if text.strip() else b"", False
+    if ctype.startswith("application/x-www-form-urlencoded"):
+        parsed = parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
+        fields = {k: v[0] for k, v in parsed.items()}
+        text = fields.get("csv_text", "")
+        return fields, text.encode("utf-8") if text.strip() else b"", False
+    return {}, None, False
+
+
 def _is_safe_local_target(target: str | None) -> bool:
     return bool(
         target
@@ -81,9 +111,13 @@ def safe_next(target: str | None) -> str:
     if _is_safe_local_target(target):
         assert target is not None
         path = target.split("?", 1)[0]
-        if path in ("/desk", "/members", "/overdue", "/holds") or path.startswith(
-            "/members/"
-        ):
+        if path in (
+            "/desk",
+            "/members",
+            "/overdue",
+            "/holds",
+            "/data",
+        ) or path.startswith("/members/"):
             return target
     return "/desk"
 
@@ -108,6 +142,7 @@ def safe_lang_next(target: str | None) -> str:
             "/members",
             "/overdue",
             "/holds",
+            "/data",
         ) or path.startswith("/members/"):
             return _strip_lang_param(target)
     return "/"
@@ -160,7 +195,7 @@ def create_app(
         for k, v in SECURITY_HEADERS.items():
             response.headers.setdefault(k, v)
         if request.url.path.startswith(
-            ("/desk", "/members", "/staff", "/overdue", "/holds")
+            ("/desk", "/members", "/staff", "/overdue", "/holds", "/data")
         ):
             response.headers.setdefault("Cache-Control", "no-store")
         if response.headers.get("content-type", "").startswith("text/html"):
@@ -898,5 +933,192 @@ def create_app(
             if member_q:
                 params["member"] = member_q[:MAX_FORM_FIELD]
         return RedirectResponse(target + "?" + urlencode(params, quote_via=quote), 303)
+
+    # ---- CSV import / export ----------------------------------------------
+
+    def format_csv_errors(lang: str, errors: list[csvio.CsvRowError]) -> list[str]:
+        lines: list[str] = []
+        for err in errors[:MAX_DISPLAY_ERRORS]:
+            msg = i18n.t(lang, err.code, **err.params)
+            if err.row > 0:
+                lines.append(i18n.t(lang, "data_row_prefix", row=err.row, msg=msg))
+            else:
+                lines.append(msg)
+        return lines
+
+    def data_page(
+        request: Request,
+        staff: StaffSession,
+        *,
+        done: str | None = None,
+        cat_errors: list[str] | None = None,
+        cat_error_total: int = 0,
+        cat_text: str = "",
+        mem_errors: list[str] | None = None,
+        mem_error_total: int = 0,
+        mem_text: str = "",
+        status_code: int = 200,
+    ) -> HTMLResponse:
+        day = today()
+        with sessions() as s:
+            counts = csvio.data_counts(s, day)
+        return render(
+            request,
+            "data.html",
+            {
+                "counts": counts,
+                "done": done,
+                "cat_errors": cat_errors or [],
+                "cat_error_total": cat_error_total,
+                "cat_text": cat_text,
+                "mem_errors": mem_errors or [],
+                "mem_error_total": mem_error_total,
+                "mem_text": mem_text,
+            },
+            status_code=status_code,
+            staff=staff,
+        )
+
+    @app.get("/data", response_class=HTMLResponse)
+    def data_view(
+        request: Request,
+        done: str = Query("", max_length=30),
+        titles: int = Query(0, ge=0, le=10000),
+        copies: int = Query(0, ge=0, le=10000),
+        members: int = Query(0, ge=0, le=10000),
+        skipped: int = Query(0, ge=0, le=10000),
+    ):
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        lang = request_lang(request)
+        message: str | None = None
+        if done == "import_catalogue":
+            message = i18n.t(
+                lang,
+                "done.import_catalogue",
+                titles=titles,
+                copies=copies,
+                skipped=skipped,
+            )
+        elif done == "import_members":
+            message = i18n.t(
+                lang, "done.import_members", members=members, skipped=skipped
+            )
+        return data_page(request, staff, done=message)
+
+    def csv_download(content: str, filename: str) -> PlainTextResponse:
+        return PlainTextResponse(
+            content,
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.get("/data/export/catalogue.csv")
+    def export_catalogue(request: Request):
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        with sessions() as s:
+            body = csvio.export_catalogue_csv(s, today())
+        return csv_download(body, "perpustakaan-catalogue.csv")
+
+    @app.get("/data/export/members.csv")
+    def export_members(request: Request):
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        with sessions() as s:
+            body = csvio.export_members_csv(s, today())
+        return csv_download(body, "perpustakaan-members.csv")
+
+    @app.get("/data/export/overdue.csv")
+    def export_overdue(request: Request):
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        with sessions() as s:
+            body = csvio.export_overdue_csv(s, today())
+        return csv_download(body, "perpustakaan-overdue.csv")
+
+    @app.post("/data/import/catalogue", response_class=HTMLResponse)
+    async def import_catalogue(request: Request):
+        lang = request_lang(request)
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        fields, raw_bytes, oversized = await read_upload_form(request)
+        if oversized:
+            err = i18n.t(lang, "csv.too_large", max_kb=csvio.MAX_CSV_BYTES // 1024)
+            return data_page(
+                request,
+                staff,
+                cat_errors=[err],
+                cat_error_total=1,
+                status_code=413,
+            )
+        if not auth.tokens_match(fields.get("csrf_token", ""), staff.csrf):
+            return csrf_failed(request, staff)
+        pasted = fields.get("csv_text", "")
+        try:
+            with sessions() as s:
+                res = csvio.import_catalogue_csv(s, raw_bytes or b"")
+        except csvio.CsvImportError as exc:
+            return data_page(
+                request,
+                staff,
+                cat_errors=format_csv_errors(lang, exc.errors),
+                cat_error_total=len(exc.errors),
+                cat_text=pasted,
+                status_code=400,
+            )
+        params = {
+            "done": "import_catalogue",
+            "titles": str(res.titles_added),
+            "copies": str(res.copies_added),
+            "skipped": str(res.skipped),
+        }
+        return RedirectResponse("/data?" + urlencode(params, quote_via=quote), 303)
+
+    @app.post("/data/import/members", response_class=HTMLResponse)
+    async def import_members(request: Request):
+        lang = request_lang(request)
+        staff = staff_session(request)
+        if staff is None:
+            return to_login(request)
+        fields, raw_bytes, oversized = await read_upload_form(request)
+        if oversized:
+            err = i18n.t(lang, "csv.too_large", max_kb=csvio.MAX_CSV_BYTES // 1024)
+            return data_page(
+                request,
+                staff,
+                mem_errors=[err],
+                mem_error_total=1,
+                status_code=413,
+            )
+        if not auth.tokens_match(fields.get("csrf_token", ""), staff.csrf):
+            return csrf_failed(request, staff)
+        pasted = fields.get("csv_text", "")
+        try:
+            with sessions() as s:
+                res = csvio.import_members_csv(s, raw_bytes or b"")
+        except csvio.CsvImportError as exc:
+            return data_page(
+                request,
+                staff,
+                mem_errors=format_csv_errors(lang, exc.errors),
+                mem_error_total=len(exc.errors),
+                mem_text=pasted,
+                status_code=400,
+            )
+        params = {
+            "done": "import_members",
+            "members": str(res.members_added),
+            "skipped": str(res.skipped),
+        }
+        return RedirectResponse("/data?" + urlencode(params, quote_via=quote), 303)
 
     return app

@@ -6,7 +6,7 @@ title, author or ISBN). After staff sign-in it also has a **lending desk** for l
 a **members** list showing who can borrow, renewals, an **overdue** list and a **holds** queue.
 
 > Status: MVP core circulation complete. Working now: catalogue with availability and search, staff sign-in,
-> members, lending and returns with the lending rules below, renewals, an overdue list, a FIFO holds queue and an English / Bahasa Melayu (EN/BM) UI.
+> members, lending and returns with the lending rules below, renewals, an overdue list, a FIFO holds queue, an English / Bahasa Melayu (EN/BM) UI and staff CSV import/export.
 > There is no hosted demo (it is a server app with a SQLite database); run it locally as below.
 
 ## Screenshots
@@ -38,6 +38,10 @@ a **members** list showing who can borrow, renewals, an **overdue** list and a *
 | Bahasa Melayu UI — Katalog (desktop) | Bahasa Melayu UI — Kaunter (phone, 390 px) |
 |---|---|
 | ![Catalogue page in Bahasa Melayu on desktop with EN/BM language switcher](docs/catalogue-bm-desktop.png) | ![Lending desk in Bahasa Melayu on a phone with EN/BM language switcher](docs/desk-bm-mobile.png) |
+
+| CSV import & export (desktop) | CSV import & export in BM (phone, 390 px) |
+|---|---|
+| ![Import and export page on desktop: CSV downloads for catalogue, members and overdue loans, plus bulk CSV upload/paste forms](docs/data-desktop.png) | ![Import and export page in Bahasa Melayu on a phone](docs/data-bm-mobile.png) |
 
 ## Run
 

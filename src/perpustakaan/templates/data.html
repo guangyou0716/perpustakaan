@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}{{ t("data_title") }} — perpustakaan{% endblock %}
+{% block content %}
+<h1>{{ t("data_title") }}</h1>
+<p class="totals">{{ t("data_intro") }}</p>
+
+{% if done %}<p class="success" role="status">{{ done }}</p>{% endif %}
+
+<section class="card" aria-labelledby="export-heading">
+  <h2 id="export-heading">{{ t("data_export_heading") }}</h2>
+  <p class="muted-note">{{ t("data_export_hint") }}</p>
+  <ul class="export-list">
+    <li>
+      <div>
+        <strong>{{ t("data_export_catalogue") }}</strong>
+        <span class="muted-note"> — {{ tn("cat_totals_titles", counts.titles) }}, {{ tn("data_copies_count", counts.copies) }}</span>
+        <div class="muted-note"><code>title,author,isbn,language,barcode,status</code></div>
+      </div>
+      <a class="button-link" href="/data/export/catalogue.csv">{{ t("btn_download_csv") }}</a>
+    </li>
+    <li>
+      <div>
+        <strong>{{ t("data_export_members") }}</strong>
+        <span class="muted-note"> — {{ tn("data_members_count", counts.members) }}</span>
+        <div class="muted-note"><code>member_no,name,loan_limit,on_loan,overdue</code></div>
+      </div>
+      <a class="button-link" href="/data/export/members.csv">{{ t("btn_download_csv") }}</a>
+    </li>
+    <li>
+      <div>
+        <strong>{{ t("data_export_overdue") }}</strong>
+        <span class="muted-note"> — {{ tn("data_overdue_count", counts.overdue) }}</span>
+        <div class="muted-note"><code>member_no,member_name,barcode,title,lent_on,due_on,days_overdue</code></div>
+      </div>
+      <a class="button-link" href="/data/export/overdue.csv">{{ t("btn_download_csv") }}</a>
+    </li>
+  </ul>
+</section>
+
+<div class="desk-grid">
+  <section class="card" aria-labelledby="import-cat-heading">
+    <h2 id="import-cat-heading">{{ t("data_import_cat_heading") }}</h2>
+    <p class="muted-note">{{ t("data_import_cat_hint") }}</p>
+    <p class="muted-note"><code>title,author,isbn,language,barcode</code></p>
+    {% if cat_errors %}
+      <div class="error" role="alert">
+        <strong>{{ tn("data_errors_heading", cat_error_total) }}</strong>
+        <ul class="error-list">
+          {% for err in cat_errors %}<li>{{ err }}</li>{% endfor %}
+        </ul>
+        {% if cat_error_total > cat_errors|length %}
+          <p class="muted-note">{{ t("data_errors_more", n=cat_error_total - cat_errors|length) }}</p>
+        {% endif %}
+      </div>
+    {% endif %}
+    <form class="stack" method="post" action="/data/import/catalogue" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="cat-file">{{ t("data_file_label") }}</label>
+      <input id="cat-file" name="file" type="file" accept=".csv,text/csv">
+      <label for="cat-text">{{ t("data_paste_label") }}</label>
+      <textarea id="cat-text" name="csv_text" rows="5" placeholder="title,author,isbn,language,barcode&#10;Cerita Pagi,A. Contoh,9780000000996,ms,C099-1">{{ cat_text }}</textarea>
+      <button type="submit">{{ t("btn_import_catalogue") }}</button>
+    </form>
+  </section>
+
+  <section class="card" aria-labelledby="import-mem-heading">
+    <h2 id="import-mem-heading">{{ t("data_import_mem_heading") }}</h2>
+    <p class="muted-note">{{ t("data_import_mem_hint") }}</p>
+    <p class="muted-note"><code>member_no,name,loan_limit</code></p>
+    {% if mem_errors %}
+      <div class="error" role="alert">
+        <strong>{{ tn("data_errors_heading", mem_error_total) }}</strong>
+        <ul class="error-list">
+          {% for err in mem_errors %}<li>{{ err }}</li>{% endfor %}
+        </ul>
+        {% if mem_error_total > mem_errors|length %}
+          <p class="muted-note">{{ t("data_errors_more", n=mem_error_total - mem_errors|length) }}</p>
+        {% endif %}
+      </div>
+    {% endif %}
+    <form class="stack" method="post" action="/data/import/members" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="mem-file">{{ t("data_file_label") }}</label>
+      <input id="mem-file" name="file" type="file" accept=".csv,text/csv">
+      <label for="mem-text">{{ t("data_paste_label") }}</label>
+      <textarea id="mem-text" name="csv_text" rows="5" placeholder="member_no,name,loan_limit&#10;M0099,Ahli Contoh Baru,3">{{ mem_text }}</textarea>
+      <button type="submit">{{ t("btn_import_members") }}</button>
+    </form>
+  </section>
+</div>
+{% endblock %}
