@@ -9,6 +9,8 @@
   {% elif loans | length >= member.loan_limit %}Cannot borrow: at the loan limit.
   {% else %}Can borrow {{ member.loan_limit - loans | length }} more.{% endif %}
 </p>
+{% if done %}<p class="success" role="status">{{ done }}</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 <p><a class="button-link" href="/desk?member={{ member.member_no }}">Open at the lending desk</a></p>
 {% if loans %}
 <div class="table-wrap">
@@ -20,15 +22,36 @@
       <th scope="col">Title</th>
       <th scope="col">Lent</th>
       <th scope="col">Due</th>
+      <th scope="col"><span class="vh">Actions</span></th>
     </tr>
   </thead>
   <tbody>
   {% for loan in loans %}
     <tr>
       <th scope="row">{{ loan.copy.barcode }}</th>
-      <td>{{ loan.copy.title.title }}</td>
-      <td>{{ loan.lent_on.isoformat() }}</td>
-      <td>{{ loan.due_on.isoformat() }} {% if loan.due_on < today %}<span class="pill out">overdue</span>{% endif %}</td>
+      <td><span class="lbl">Title: </span>{{ loan.copy.title.title }}</td>
+      <td><span class="lbl">Lent: </span>{{ loan.lent_on.isoformat() }}</td>
+      <td><span class="lbl">Due: </span>{{ loan.due_on.isoformat() }} {% if loan.due_on < today %}<span class="pill out">overdue</span>{% elif loan.renewed_count > 0 %}<span class="pill none">renewed</span>{% endif %}</td>
+      <td>
+        <div class="actions">
+        {% if loan.due_on >= today and loan.renewed_count == 0 %}
+        <form method="post" action="/desk/renew" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <input type="hidden" name="barcode" value="{{ loan.copy.barcode }}">
+          <input type="hidden" name="back" value="/members/{{ member.member_no }}">
+          <button type="submit" class="secondary">Renew<span class="vh"> {{ loan.copy.barcode }}</span></button>
+        </form>
+        {% elif loan.renewed_count > 0 and loan.due_on >= today %}
+        <span class="muted-note">Renewed once</span>
+        {% endif %}
+        <form method="post" action="/desk/return" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <input type="hidden" name="barcode" value="{{ loan.copy.barcode }}">
+          <input type="hidden" name="back" value="/members/{{ member.member_no }}">
+          <button type="submit" class="secondary">Return<span class="vh"> {{ loan.copy.barcode }}</span></button>
+        </form>
+        </div>
+      </td>
     </tr>
   {% endfor %}
   </tbody>

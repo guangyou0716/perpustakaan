@@ -3,10 +3,10 @@
 A lending desk for small community libraries, school resource centres (*pusat sumber sekolah*) and reading
 corners. It shows the **catalogue** (every title with how many of its copies are on the shelf, and a search by
 title, author or ISBN). After staff sign-in it also has a **lending desk** for lending and returning copies and
-a **members** list showing who can borrow.
+a **members** list showing who can borrow, renewals and an **overdue** list.
 
 > Status: early MVP. Working now: catalogue with availability and search, staff sign-in, members, lending and
-> returns with the lending rules below. Not built yet: renewals, overdue list, holds. There is no hosted demo
+> returns with the lending rules below, renewals and an overdue list. Not built yet: holds. There is no hosted demo
 > (it is a server app with a SQLite database); run it locally as below.
 
 ## Screenshots
@@ -22,6 +22,10 @@ a **members** list showing who can borrow.
 | Members (desktop) | Members (phone, 390 px) |
 |---|---|
 | ![Members list on desktop: each made-up member with loans out of their limit, overdue loans and whether they can borrow](docs/members-desktop.png) | ![Members list on a phone: each member as a card with labelled loan counts](docs/members-mobile.png) |
+
+| Overdue loans (desktop) | Overdue loans (phone, 390 px) |
+|---|---|
+| ![Overdue loans page on desktop: navigation with an overdue count, and a table of overdue loans with member, title, copy, lent and due dates, days overdue and a Return button](docs/overdue-desktop.png) | ![Overdue loans page on a phone: the overdue loan shown as a card with labelled dates, days overdue and a Return button](docs/overdue-mobile.png) |
 
 | Member with an overdue loan | Staff sign-in |
 |---|---|
@@ -65,14 +69,17 @@ uv run python -m perpustakaan --seed --dev-staff
 - **Staff sign-in** (`/staff/login`): one staff password, checked against a scrypt hash from
   `PERPUSTAKAAN_STAFF_PASSWORD_HASH`. A successful sign-in sets a signed session cookie (HMAC-SHA256,
   `HttpOnly`, `SameSite=Lax`, `Secure` on HTTPS, 8 hours). The signing key is random for each server
-  start, so a restart signs staff out. `/desk`, `/members` and `/members/<member no>` redirect to the
-  sign-in page when not signed in. Every POST form (sign-in, sign-out, lend, return) carries a CSRF token that
-  is checked on the server. After sign-in the browser only goes on to `/desk` or a members page on this site.
+  start, so a restart signs staff out. `/desk`, `/members`, `/members/<member no>` and `/overdue` redirect to the
+  sign-in page when not signed in. Every POST form (sign-in, sign-out, lend, return, renew) carries a CSRF token that
+  is checked on the server. After sign-in the browser only goes on to `/desk`, `/overdue` or a members page on this site.
 - **Members** (`/members`): each member with copies on loan out of their loan limit, how many are overdue,
-  and whether they can borrow. A member's page lists their current loans with lent and due dates.
+  and whether they can borrow. A member's page lists their current loans with lent and due dates, and Renew and Return buttons for each loan.
 - **Lending desk** (`/desk`): lend a copy (member number + copy barcode), return a copy (barcode), look up
-  whether a copy is on the shelf or who has it, and show a member's loans with a Return button per copy.
-  A refused lend or return shows the reason next to the form.
+  whether a copy is on the shelf or who has it, and show a member's loans with Renew and Return buttons per copy.
+  A refused lend, return or renewal shows the reason on the page.
+- **Overdue loans** (`/overdue`): every open loan whose due date is before today, most overdue first, with the
+  member (linked to their page), title and copy barcode, lent and due dates, days overdue and a Return button.
+  While signed in, the navigation shows the number of overdue loans next to **Overdue**.
 
 Lending rules:
 
@@ -84,6 +91,15 @@ Lending rules:
 - A member with an overdue loan (due date before today) cannot borrow until it is returned. A loan due today is
   not overdue.
 - The due date is the loan date + 14 days.
+- A loan can be renewed once. A renewal moves the due date 7 days later than the current due date (so a loan
+  renewed before it is due keeps the days it had left). A loan that is already returned cannot be renewed, and
+  neither can an overdue loan (due date before today); a loan due today can. The renewal is saved in one
+  transaction that takes SQLite's write lock. New databases have a check that `renewed_count` is 0 or 1; because
+  SQLite cannot add a check to an existing table, triggers refuse a `renewed_count` outside 0 to 1 and refuse
+  lowering it. Databases from the earlier versions get the `renewed_count` and `renewed_on` columns when the app
+  starts.
+- A renewal will also be refused when someone is waiting for the title. Holds are not built yet, so this check
+  does nothing for now.
 
 ## Data
 

@@ -100,3 +100,11 @@ tbody a, main p a { display: inline-flex; align-items: center; min-height: 44px;
 @media (max-width: 560px) {
   .lbl { display: inline; }
 }
+
+/* Renewals and the overdue list */
+.badge {
+  display: inline-block; margin-left: 6px; padding: 0 8px; border-radius: 999px;
+  background: #fde8e8; color: #8a1c1c; font-size: .85rem; font-weight: 700; line-height: 1.5;
+}
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.muted-note { color: var(--muted); font-size: .9rem; }
