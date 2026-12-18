@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlencode
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode
 
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import (
@@ -18,7 +18,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from perpustakaan import auth, circulation, seed
+from perpustakaan import auth, circulation, i18n, seed
 from perpustakaan.auth import LOGIN_CSRF_COOKIE, SESSION_COOKIE, Sessions, StaffSession
 from perpustakaan.catalogue import list_titles
 from perpustakaan.circulation import CirculationError
@@ -27,6 +27,7 @@ from perpustakaan.db import make_engine, make_session_factory
 HERE = Path(__file__).parent
 MAX_QUERY = 100
 MAX_FORM_FIELD = 40
+LANG_COOKIE_SECONDS = 365 * 24 * 60 * 60
 
 LANGUAGES = {"ms": "Bahasa Melayu", "en": "English", "zh": "中文", "ta": "தமிழ்"}
 
@@ -36,15 +37,17 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "same-origin",
 }
 
-DONE_MESSAGES = {
-    "lent": "Lent {copy} ({title}) to {member}. Due {due}.",
-    "returned": "Returned {copy} ({title}) from {member}.",
-    "returned_held": "Returned {copy} ({title}) from {member}. Keep on hold shelf for {holder} until {expires}.",
-    "renewed": "Renewed {copy} ({title}) for {member}. New due date {due}.",
-    "hold_placed": "Placed hold on {title} for {member}.",
-    "hold_cancelled": "Cancelled hold on {title} for {member}.",
-    "hold_cancelled_promoted": "Cancelled hold on {title} for {member}. Copy {copy} is now on the hold shelf for {holder} until {expires}.",
-}
+DONE_KEYS = frozenset(
+    {
+        "lent",
+        "returned",
+        "returned_held",
+        "renewed",
+        "hold_placed",
+        "hold_cancelled",
+        "hold_cancelled_promoted",
+    }
+)
 
 
 MAX_FORM_BYTES = 4096
@@ -63,21 +66,51 @@ async def read_form(request: Request) -> dict[str, str]:
     return {k: v[0][:200] for k, v in parsed.items()}
 
 
-def safe_next(target: str | None) -> str:
-    """Only allow redirects to staff pages on this site."""
-    if (
+def _is_safe_local_target(target: str | None) -> bool:
+    return bool(
         target
         and target.startswith("/")
         and not target.startswith("//")
         and chr(92) not in target
         and not any(ord(ch) < 0x20 for ch in target)
-    ):
+    )
+
+
+def safe_next(target: str | None) -> str:
+    """Only allow redirects to staff pages on this site."""
+    if _is_safe_local_target(target):
+        assert target is not None
         path = target.split("?", 1)[0]
         if path in ("/desk", "/members", "/overdue", "/holds") or path.startswith(
             "/members/"
         ):
             return target
     return "/desk"
+
+
+def _strip_lang_param(target: str) -> str:
+    if "?" not in target:
+        return target
+    path, query = target.split("?", 1)
+    pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k != "lang"]
+    return f"{path}?{urlencode(pairs)}" if pairs else path
+
+
+def safe_lang_next(target: str | None) -> str:
+    """Only allow language-switch redirects to public or staff pages on this site."""
+    if _is_safe_local_target(target):
+        assert target is not None
+        path = target.split("?", 1)[0]
+        if path in (
+            "/",
+            "/staff/login",
+            "/desk",
+            "/members",
+            "/overdue",
+            "/holds",
+        ) or path.startswith("/members/"):
+            return _strip_lang_param(target)
+    return "/"
 
 
 def create_app(
@@ -130,10 +163,35 @@ def create_app(
             ("/desk", "/members", "/staff", "/overdue", "/holds")
         ):
             response.headers.setdefault("Cache-Control", "no-store")
+        if response.headers.get("content-type", "").startswith("text/html"):
+            response.headers.setdefault("Vary", "Cookie")
         return response
 
     def staff_session(request: Request) -> StaffSession | None:
         return staff_sessions.read(request.cookies.get(SESSION_COOKIE))
+
+    def request_lang(request: Request) -> str:
+        return i18n.resolve_lang(
+            request.query_params.get("lang"),
+            request.cookies.get(i18n.LANG_COOKIE),
+        )
+
+    def translate_error(lang: str, exc: CirculationError) -> str:
+        if lang != i18n.DEFAULT_LANG and exc.code:
+            params = dict(exc.params)
+            if exc.code == "err.hold_already_closed" and "status" in params:
+                status_val = str(params["status"])
+                params["status"] = i18n.HOLD_STATUS_LABELS.get(lang, {}).get(
+                    status_val, status_val
+                )
+            return i18n.t(lang, exc.code, **params)
+        return str(exc)
+
+    def current_lang_next(request: Request) -> str:
+        target = request.url.path
+        if request.url.query:
+            target += "?" + request.url.query
+        return safe_lang_next(target)
 
     def render(
         request: Request,
@@ -142,6 +200,7 @@ def create_app(
         status_code: int = 200,
         staff: StaffSession | None = None,
     ) -> HTMLResponse:
+        lang = request_lang(request)
         overdue_count = None
         holds_count = None
         if staff is not None:
@@ -150,6 +209,10 @@ def create_app(
                 overdue_count = circulation.count_overdue(s, day)
                 holds_count = circulation.count_active_holds(s, day)
         context = {
+            "lang": lang,
+            "t": lambda key, **kw: i18n.t(lang, key, **kw),
+            "tn": lambda key, count, **kw: i18n.tn(lang, key, count, **kw),
+            "lang_next": current_lang_next(request),
             "overdue_count": overdue_count,
             "holds_count": holds_count,
             "staff": staff,
@@ -170,12 +233,13 @@ def create_app(
         )
 
     def csrf_failed(request: Request, staff: StaffSession | None) -> HTMLResponse:
+        lang = request_lang(request)
         return render(
             request,
             "message.html",
             {
-                "heading": "Form expired",
-                "message": "This form could not be verified. Go back, reload the page and try again.",
+                "heading": i18n.t(lang, "csrf_heading"),
+                "message": i18n.t(lang, "csrf_message"),
             },
             status_code=403,
             staff=staff,
@@ -185,6 +249,7 @@ def create_app(
         return request.url.scheme == "https"
 
     def format_done(
+        lang: str,
         done: str,
         *,
         c: str = "",
@@ -194,7 +259,7 @@ def create_app(
         h: str = "",
         exp: str = "",
     ) -> str | None:
-        if done not in DONE_MESSAGES:
+        if done not in DONE_KEYS:
             return None
         title = ""
         if c:
@@ -214,9 +279,37 @@ def create_app(
                     title = found_title.title if found_title else ""
         if not c and not title:
             return None
-        return DONE_MESSAGES[done].format(
-            copy=c, title=title, member=m, due=due, holder=h, expires=exp
+        return i18n.t(
+            lang,
+            f"done.{done}",
+            copy=c,
+            title=title,
+            member=m,
+            due=due,
+            holder=h,
+            expires=exp,
         )
+
+    # ---- language switcher ------------------------------------------------
+
+    @app.get("/lang/{code}")
+    def switch_language(
+        request: Request,
+        code: str,
+        next: str = Query("/", max_length=200),
+    ):
+        if code not in i18n.SUPPORTED_LANGS:
+            return PlainTextResponse("Unknown language\n", status_code=404)
+        response = RedirectResponse(safe_lang_next(next), status_code=303)
+        response.set_cookie(
+            i18n.LANG_COOKIE,
+            code,
+            httponly=True,
+            samesite="lax",
+            secure=secure_cookie(request),
+            max_age=LANG_COOKIE_SECONDS,
+        )
+        return response
 
     # ---- public catalogue -------------------------------------------------
 
@@ -276,6 +369,7 @@ def create_app(
 
     @app.post("/staff/login", response_class=HTMLResponse)
     async def login(request: Request):
+        lang = request_lang(request)
         form = await read_form(request)
         password = form.get("password", "")
         csrf_token = form.get("csrf_token", "")
@@ -287,11 +381,16 @@ def create_app(
             return login_page(
                 request,
                 next_url,
-                "Staff sign-in is not set up on this server.",
+                i18n.t(lang, "login_err_not_setup"),
                 status_code=403,
             )
         if not auth.verify_password(password, staff_password_hash):
-            return login_page(request, next_url, "Wrong password.", status_code=200)
+            return login_page(
+                request,
+                next_url,
+                i18n.t(lang, "login_err_wrong_password"),
+                status_code=200,
+            )
         cookie, _ = staff_sessions.issue()
         response = RedirectResponse(next_url, status_code=303)
         response.set_cookie(
@@ -339,6 +438,7 @@ def create_app(
         error: str | None = None,
         done: str | None = None,
     ) -> HTMLResponse:
+        lang = request_lang(request)
         day = today()
         member_no = circulation.normalise(member_no, circulation.MAX_MEMBER_NO)
         with sessions() as s:
@@ -355,8 +455,10 @@ def create_app(
                 request,
                 "message.html",
                 {
-                    "heading": "Member not found",
-                    "message": f"No member has the number {member_no}.",
+                    "heading": i18n.t(lang, "member_not_found_heading"),
+                    "message": i18n.t(
+                        lang, "err.member_not_found", member_no=member_no
+                    ),
                 },
                 status_code=404,
                 staff=staff,
@@ -392,7 +494,9 @@ def create_app(
         staff = staff_session(request)
         if staff is None:
             return to_login(request)
-        message = format_done(done, c=c, m=m, due=due, t=t, h=h, exp=exp)
+        message = format_done(
+            request_lang(request), done, c=c, m=m, due=due, t=t, h=h, exp=exp
+        )
         return member_page(request, staff, member_no, done=message)
 
     # ---- renewals and overdue list ----------------------------------------
@@ -426,6 +530,7 @@ def create_app(
 
     @app.post("/desk/renew", response_class=HTMLResponse)
     async def desk_renew(request: Request):
+        lang = request_lang(request)
         form = await read_form(request)
         barcode = form.get("barcode", "")[:MAX_FORM_FIELD]
         csrf_token = form.get("csrf_token", "")
@@ -446,7 +551,7 @@ def create_app(
                 }
                 member_no = loan.member.member_no
         except CirculationError as exc:
-            return action_error(request, staff, back, str(exc))
+            return action_error(request, staff, back, translate_error(lang, exc))
         target = back.split("?", 1)[0]
         if target == "/desk":
             params["member"] = member_no
@@ -481,7 +586,7 @@ def create_app(
         staff = staff_session(request)
         if staff is None:
             return to_login(request)
-        message = format_done(done, c=c, m=m, h=h, exp=exp)
+        message = format_done(request_lang(request), done, c=c, m=m, h=h, exp=exp)
         return overdue_page(request, staff, done=message)
 
     # ---- holds queue ------------------------------------------------------
@@ -529,11 +634,14 @@ def create_app(
         staff = staff_session(request)
         if staff is None:
             return to_login(request)
-        message = format_done(done, c=c, m=m, due=due, t=t, h=h, exp=exp)
+        message = format_done(
+            request_lang(request), done, c=c, m=m, due=due, t=t, h=h, exp=exp
+        )
         return holds_page(request, staff, done=message)
 
     @app.post("/holds/place", response_class=HTMLResponse)
     async def holds_place(request: Request):
+        lang = request_lang(request)
         form = await read_form(request)
         member_no = form.get("member_no", "")[:MAX_FORM_FIELD]
         raw_title_id = form.get("title_id", "")[:10]
@@ -550,7 +658,7 @@ def create_app(
                 request,
                 staff,
                 member_no=member_no,
-                error="Choose a title to hold.",
+                error=i18n.t(lang, "holds_err_choose_title"),
             )
         try:
             with sessions() as s:
@@ -566,12 +674,13 @@ def create_app(
                 staff,
                 member_no=member_no,
                 selected_title_id=title_id,
-                error=str(exc),
+                error=translate_error(lang, exc),
             )
         return RedirectResponse("/holds?" + urlencode(params, quote_via=quote), 303)
 
     @app.post("/holds/{hold_id}/cancel", response_class=HTMLResponse)
     async def holds_cancel(request: Request, hold_id: int):
+        lang = request_lang(request)
         form = await read_form(request)
         csrf_token = form.get("csrf_token", "")
         staff = staff_session(request)
@@ -600,7 +709,7 @@ def create_app(
                         "m": hold.member.member_no,
                     }
         except CirculationError as exc:
-            return action_error(request, staff, back, str(exc))
+            return action_error(request, staff, back, translate_error(lang, exc))
         target = back.split("?", 1)[0]
         return RedirectResponse(target + "?" + urlencode(params, quote_via=quote), 303)
 
@@ -619,6 +728,7 @@ def create_app(
         done: str | None = None,
         status_code: int = 200,
     ) -> HTMLResponse:
+        lang = request_lang(request)
         day = today()
         member = None
         member_loans: list = []
@@ -632,7 +742,9 @@ def create_app(
                 member_no = circulation.normalise(member_no, circulation.MAX_MEMBER_NO)
                 member = circulation.find_member(s, member_no)
                 if member is None:
-                    lookup_error = f"No member has the number {member_no}."
+                    lookup_error = i18n.t(
+                        lang, "err.member_not_found", member_no=member_no
+                    )
                 else:
                     member_loans = circulation.open_loans_for_member(s, member.id)
             if return_barcode and not return_error:
@@ -683,13 +795,16 @@ def create_app(
         staff = staff_session(request)
         if staff is None:
             return to_login(request)
-        message = format_done(done, c=c, m=m, due=due, h=h, exp=exp)
+        message = format_done(
+            request_lang(request), done, c=c, m=m, due=due, h=h, exp=exp
+        )
         return desk_page(
             request, staff, member_no=member, return_barcode=copy, done=message
         )
 
     @app.post("/desk/lend", response_class=HTMLResponse)
     async def desk_lend(request: Request):
+        lang = request_lang(request)
         form = await read_form(request)
         member_no = form.get("member_no", "")[:MAX_FORM_FIELD]
         barcode = form.get("barcode", "")[:MAX_FORM_FIELD]
@@ -711,15 +826,16 @@ def create_app(
                 }
                 lent_member = loan.member.member_no
         except CirculationError as exc:
+            err_msg = translate_error(lang, exc)
             path = back.split("?", 1)[0]
             if path != "/desk":
-                return action_error(request, staff, back, str(exc))
+                return action_error(request, staff, back, err_msg)
             return desk_page(
                 request,
                 staff,
                 member_no=member_no,
                 barcode=barcode,
-                lend_error=str(exc),
+                lend_error=err_msg,
                 status_code=200,
             )
         target = back.split("?", 1)[0]
@@ -729,6 +845,7 @@ def create_app(
 
     @app.post("/desk/return", response_class=HTMLResponse)
     async def desk_return(request: Request):
+        lang = request_lang(request)
         form = await read_form(request)
         barcode = form.get("barcode", "")[:MAX_FORM_FIELD]
         csrf_token = form.get("csrf_token", "")
@@ -758,12 +875,13 @@ def create_app(
                         "m": loan.member.member_no,
                     }
         except CirculationError as exc:
+            err_msg = translate_error(lang, exc)
             path = back.split("?", 1)[0]
             if path == "/overdue":
-                return overdue_page(request, staff, error=str(exc))
+                return overdue_page(request, staff, error=err_msg)
             if path.startswith("/members/"):
                 response = member_page(
-                    request, staff, path[len("/members/") :], error=str(exc)
+                    request, staff, path[len("/members/") :], error=err_msg
                 )
                 if response.status_code != 404:
                     return response
@@ -771,7 +889,7 @@ def create_app(
                 request,
                 staff,
                 return_barcode=barcode,
-                return_error=str(exc),
+                return_error=err_msg,
                 status_code=200,
             )
         target = back.split("?", 1)[0]

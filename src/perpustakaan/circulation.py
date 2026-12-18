@@ -22,6 +22,17 @@ MAX_BARCODE = 20
 class CirculationError(Exception):
     """A circulation action that the rules refuse. The message is safe to show to staff."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        params: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.params = params or {}
+
 
 def normalise(value: str, limit: int) -> str:
     """Trim, collapse spaces and upper-case a member number or barcode typed at the desk."""
@@ -175,20 +186,37 @@ def lend(session: Session, member_no: str, barcode: str, today: date) -> Loan:
     member_no = normalise(member_no, MAX_MEMBER_NO)
     barcode = normalise(barcode, MAX_BARCODE)
     if not member_no or not barcode:
-        raise CirculationError("Enter both a member number and a copy barcode.")
+        raise CirculationError(
+            "Enter both a member number and a copy barcode.",
+            code="err.missing_member_and_barcode",
+        )
     try:
         _expire_ready_holds(session, today)
         member = find_member(session, member_no)
         if member is None:
-            raise CirculationError(f"No member has the number {member_no}.")
+            raise CirculationError(
+                f"No member has the number {member_no}.",
+                code="err.member_not_found",
+                params={"member_no": member_no},
+            )
         copy = find_copy(session, barcode)
         if copy is None:
-            raise CirculationError(f"No copy has the barcode {barcode}.")
+            raise CirculationError(
+                f"No copy has the barcode {barcode}.",
+                code="err.copy_not_found",
+                params={"barcode": barcode},
+            )
         current = open_loan_for_copy(session, copy.id)
         if current is not None:
             raise CirculationError(
                 f"Copy {barcode} is already on loan to {current.member.member_no}, "
-                f"due {current.due_on.isoformat()}. Return it first."
+                f"due {current.due_on.isoformat()}. Return it first.",
+                code="err.copy_already_on_loan_detail",
+                params={
+                    "barcode": barcode,
+                    "member_no": current.member.member_no,
+                    "due": current.due_on.isoformat(),
+                },
             )
         ready_hold = ready_hold_for_copy(session, copy.id)
         member_waiting_hold: Hold | None = None
@@ -198,7 +226,13 @@ def lend(session: Session, member_no: str, barcode: str, today: date) -> Loan:
                 raise CirculationError(
                     f"Copy {barcode} is on the hold shelf for "
                     f"{ready_hold.member.member_no} until "
-                    f"{ready_hold.expires_on.isoformat()}."
+                    f"{ready_hold.expires_on.isoformat()}.",
+                    code="err.copy_on_hold_shelf",
+                    params={
+                        "barcode": barcode,
+                        "member_no": ready_hold.member.member_no,
+                        "expires": ready_hold.expires_on.isoformat(),
+                    },
                 )
         else:
             first_wait = session.scalar(
@@ -214,7 +248,12 @@ def lend(session: Session, member_no: str, barcode: str, today: date) -> Loan:
                 else:
                     raise CirculationError(
                         f"Someone is waiting for {copy.title.title} "
-                        f"({first_wait.member.member_no})."
+                        f"({first_wait.member.member_no}).",
+                        code="err.waiting_hold_first",
+                        params={
+                            "title": copy.title.title,
+                            "member_no": first_wait.member.member_no,
+                        },
                     )
         loans = open_loans_for_member(session, member.id)
         overdue = [loan for loan in loans if loan.due_on < today]
@@ -222,12 +261,22 @@ def lend(session: Session, member_no: str, barcode: str, today: date) -> Loan:
             raise CirculationError(
                 f"{member.member_no} has {len(overdue)} overdue "
                 f"{'loan' if len(overdue) == 1 else 'loans'} and cannot borrow until "
-                f"{'it is' if len(overdue) == 1 else 'they are'} returned."
+                f"{'it is' if len(overdue) == 1 else 'they are'} returned.",
+                code="err.member_overdue_one"
+                if len(overdue) == 1
+                else "err.member_overdue_many",
+                params={"member_no": member.member_no, "count": len(overdue)},
             )
         if len(loans) >= member.loan_limit:
             raise CirculationError(
                 f"{member.member_no} already has {len(loans)} of "
-                f"{member.loan_limit} allowed loans."
+                f"{member.loan_limit} allowed loans.",
+                code="err.member_at_limit",
+                params={
+                    "member_no": member.member_no,
+                    "count": len(loans),
+                    "limit": member.loan_limit,
+                },
             )
         loan = Loan(
             copy_id=copy.id,
@@ -248,7 +297,9 @@ def lend(session: Session, member_no: str, barcode: str, today: date) -> Loan:
         session.rollback()
         if "loans.copy_id" in str(exc.orig):
             raise CirculationError(
-                f"Copy {barcode} is already on loan. Return it first."
+                f"Copy {barcode} is already on loan. Return it first.",
+                code="err.copy_already_on_loan",
+                params={"barcode": barcode},
             ) from exc
         raise
     except Exception:
@@ -265,19 +316,32 @@ def return_copy(session: Session, barcode: str, today: date) -> Loan:
     """
     barcode = normalise(barcode, MAX_BARCODE)
     if not barcode:
-        raise CirculationError("Enter the barcode of the copy being returned.")
+        raise CirculationError(
+            "Enter the barcode of the copy being returned.",
+            code="err.missing_return_barcode",
+        )
     try:
         _expire_ready_holds(session, today)
         copy = find_copy(session, barcode)
         if copy is None:
-            raise CirculationError(f"No copy has the barcode {barcode}.")
+            raise CirculationError(
+                f"No copy has the barcode {barcode}.",
+                code="err.copy_not_found",
+                params={"barcode": barcode},
+            )
         loan = open_loan_for_copy(session, copy.id)
         if loan is None:
-            raise CirculationError(f"Copy {barcode} is not on loan.")
+            raise CirculationError(
+                f"Copy {barcode} is not on loan.",
+                code="err.copy_not_on_loan",
+                params={"barcode": barcode},
+            )
         if today < loan.lent_on:
             raise CirculationError(
                 f"Copy {barcode} was lent on {loan.lent_on.isoformat()}, "
-                "which is after today."
+                "which is after today.",
+                code="err.return_before_lent",
+                params={"barcode": barcode, "lent_on": loan.lent_on.isoformat()},
             )
         loan.returned_on = today
         session.flush()
@@ -312,22 +376,37 @@ def renew(session: Session, barcode: str, today: date) -> Loan:
     """
     barcode = normalise(barcode, MAX_BARCODE)
     if not barcode:
-        raise CirculationError("Enter the barcode of the copy to renew.")
+        raise CirculationError(
+            "Enter the barcode of the copy to renew.",
+            code="err.missing_renew_barcode",
+        )
     try:
         _expire_ready_holds(session, today)
         copy = find_copy(session, barcode)
         if copy is None:
-            raise CirculationError(f"No copy has the barcode {barcode}.")
+            raise CirculationError(
+                f"No copy has the barcode {barcode}.",
+                code="err.copy_not_found",
+                params={"barcode": barcode},
+            )
         loan = open_loan_for_copy(session, copy.id)
         if loan is None:
             raise CirculationError(
-                f"Copy {barcode} is not on loan, so it cannot be renewed."
+                f"Copy {barcode} is not on loan, so it cannot be renewed.",
+                code="err.renew_not_on_loan",
+                params={"barcode": barcode},
             )
         if loan.due_on < today:
             days = (today - loan.due_on).days
             raise CirculationError(
                 f"Copy {barcode} is {days} {'day' if days == 1 else 'days'} overdue "
-                f"(due {loan.due_on.isoformat()}) and cannot be renewed. Return it first."
+                f"(due {loan.due_on.isoformat()}) and cannot be renewed. Return it first.",
+                code="err.renew_overdue_one" if days == 1 else "err.renew_overdue_many",
+                params={
+                    "barcode": barcode,
+                    "days": days,
+                    "due": loan.due_on.isoformat(),
+                },
             )
         if loan.renewed_count >= MAX_RENEWALS:
             when = (
@@ -336,12 +415,23 @@ def renew(session: Session, barcode: str, today: date) -> Loan:
                 else ""
             )
             raise CirculationError(
-                f"Copy {barcode} was already renewed{when}. A loan can be renewed once."
+                f"Copy {barcode} was already renewed{when}. A loan can be renewed once.",
+                code="err.renew_already_on" if loan.renewed_on else "err.renew_already",
+                params={
+                    "barcode": barcode,
+                    **(
+                        {"renewed_on": loan.renewed_on.isoformat()}
+                        if loan.renewed_on
+                        else {}
+                    ),
+                },
             )
         if title_has_waiting_holds(session, copy.title_id):
             raise CirculationError(
                 f"Someone is waiting for {copy.title.title}, so copy {barcode} "
-                "cannot be renewed."
+                "cannot be renewed.",
+                code="err.renew_waiting_hold",
+                params={"title": copy.title.title, "barcode": barcode},
             )
         loan.due_on = loan.due_on + timedelta(days=RENEWAL_DAYS)
         loan.renewed_count = loan.renewed_count + 1
@@ -350,7 +440,9 @@ def renew(session: Session, barcode: str, today: date) -> Loan:
     except IntegrityError as exc:
         session.rollback()
         raise CirculationError(
-            f"Copy {barcode} cannot be renewed: a loan can be renewed once."
+            f"Copy {barcode} cannot be renewed: a loan can be renewed once.",
+            code="err.renew_once_limit",
+            params={"barcode": barcode},
         ) from exc
     except Exception:
         session.rollback()
@@ -367,17 +459,31 @@ def place_hold(session: Session, member_no: str, title_id: int, today: date) -> 
     """
     member_no = normalise(member_no, MAX_MEMBER_NO)
     if not member_no:
-        raise CirculationError("Enter a member number.")
+        raise CirculationError(
+            "Enter a member number.",
+            code="err.missing_member_no",
+        )
     try:
         _expire_ready_holds(session, today)
         member = find_member(session, member_no)
         if member is None:
-            raise CirculationError(f"No member has the number {member_no}.")
+            raise CirculationError(
+                f"No member has the number {member_no}.",
+                code="err.member_not_found",
+                params={"member_no": member_no},
+            )
         title = find_title(session, title_id)
         if title is None:
-            raise CirculationError("That title was not found.")
+            raise CirculationError(
+                "That title was not found.",
+                code="err.title_not_found",
+            )
         if not title.copies:
-            raise CirculationError(f"{title.title} has no copies to hold.")
+            raise CirculationError(
+                f"{title.title} has no copies to hold.",
+                code="err.title_no_copies",
+                params={"title": title.title},
+            )
         existing = session.scalar(
             select(Hold)
             .where(
@@ -391,10 +497,18 @@ def place_hold(session: Session, member_no: str, title_id: int, today: date) -> 
             if existing.status == "ready" and existing.expires_on is not None:
                 raise CirculationError(
                     f"{member.member_no} already has a copy of {title.title} ready on "
-                    f"the hold shelf (until {existing.expires_on.isoformat()})."
+                    f"the hold shelf (until {existing.expires_on.isoformat()}).",
+                    code="err.hold_already_ready",
+                    params={
+                        "member_no": member.member_no,
+                        "title": title.title,
+                        "expires": existing.expires_on.isoformat(),
+                    },
                 )
             raise CirculationError(
-                f"{member.member_no} already has a hold on {title.title}."
+                f"{member.member_no} already has a hold on {title.title}.",
+                code="err.hold_already_waiting",
+                params={"member_no": member.member_no, "title": title.title},
             )
         has_loan = session.scalar(
             select(Loan.id)
@@ -408,7 +522,9 @@ def place_hold(session: Session, member_no: str, title_id: int, today: date) -> 
         )
         if has_loan is not None:
             raise CirculationError(
-                f"{member.member_no} already has a copy of {title.title} on loan."
+                f"{member.member_no} already has a copy of {title.title} on loan.",
+                code="err.hold_already_on_loan",
+                params={"member_no": member.member_no, "title": title.title},
             )
         # Check if any copy of this title is on the open shelf right now.
         busy_loan_ids = set(
@@ -438,7 +554,9 @@ def place_hold(session: Session, member_no: str, title_id: int, today: date) -> 
         if shelf_copy is not None:
             raise CirculationError(
                 f"Copy {shelf_copy.barcode} of {title.title} is on the shelf. "
-                "Lend it directly instead of placing a hold."
+                "Lend it directly instead of placing a hold.",
+                code="err.hold_copy_on_shelf",
+                params={"barcode": shelf_copy.barcode, "title": title.title},
             )
         hold = Hold(
             title_id=title.id,
@@ -455,7 +573,9 @@ def place_hold(session: Session, member_no: str, title_id: int, today: date) -> 
     except IntegrityError as exc:
         session.rollback()
         raise CirculationError(
-            f"{member_no} already has an active hold on this title."
+            f"{member_no} already has an active hold on this title.",
+            code="err.hold_already_active",
+            params={"member_no": member_no},
         ) from exc
     except Exception:
         session.rollback()
@@ -483,9 +603,16 @@ def cancel_hold(
             )
         )
         if hold is None:
-            raise CirculationError("That hold was not found.")
+            raise CirculationError(
+                "That hold was not found.",
+                code="err.hold_not_found",
+            )
         if hold.status not in ("waiting", "ready"):
-            raise CirculationError(f"That hold is already {hold.status}.")
+            raise CirculationError(
+                f"That hold is already {hold.status}.",
+                code="err.hold_already_closed",
+                params={"status": hold.status},
+            )
         freed_copy_id = hold.copy_id if hold.status == "ready" else None
         hold.status = "cancelled"
         hold.closed_on = today

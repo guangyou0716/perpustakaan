@@ -3,5 +3,5 @@
 {% block content %}
 <h1>{{ heading }}</h1>
 <p class="error" role="alert">{{ message }}</p>
-<p><a href="/">Back to the catalogue</a>{% if staff %} · <a href="/desk">Lending desk</a>{% endif %}</p>
+<p><a href="/">{{ t("back_to_catalogue") }}</a>{% if staff %} · <a href="/desk">{{ t("link_lending_desk") }}</a>{% endif %}</p>
 {% endblock %}

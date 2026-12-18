@@ -1,16 +1,77 @@
 {% extends "base.html" %}
-{% block title %}{{ member.member_no }} · Members · perpustakaan
-<h2>Holds</h2>
+{% block title %}{{ member.member_no }} · {{ t("members_title") }} · perpustakaan{% endblock %}
+{% block content %}
+<p><a href="/members">{{ t("member_all_link") }}</a></p>
+<h1>{{ member.name }} <span class="sub">{{ member.member_no }}</span></h1>
+<p class="totals">
+  {{ t("member_loans_out", count=loans | length, limit=member.loan_limit) }}{% if overdue %}<strong>{{ t("member_overdue_part", overdue=overdue) }}</strong>{% endif %}.
+  {% if overdue %}{{ tn("member_cannot_borrow_overdue", overdue) }}
+  {% elif loans | length >= member.loan_limit %}{{ t("member_cannot_borrow_limit") }}
+  {% else %}{{ t("member_can_borrow_more", n=member.loan_limit - loans | length) }}{% endif %}
+</p>
+{% if done %}<p class="success" role="status">{{ done }}</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<p><a class="button-link" href="/desk?member={{ member.member_no }}">{{ t("member_open_at_desk") }}</a></p>
+{% if loans %}
+<div class="table-wrap">
+<table>
+  <caption class="vh">{{ t("member_loans_caption", member_no=member.member_no) }}</caption>
+  <thead>
+    <tr>
+      <th scope="col">{{ t("col_copy") }}</th>
+      <th scope="col">{{ t("col_title") }}</th>
+      <th scope="col">{{ t("col_lent") }}</th>
+      <th scope="col">{{ t("col_due") }}</th>
+      <th scope="col"><span class="vh">{{ t("col_actions") }}</span></th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for loan in loans %}
+    <tr>
+      <th scope="row">{{ loan.copy.barcode }}</th>
+      <td><span class="lbl">{{ t("col_title") }}: </span>{{ loan.copy.title.title }}</td>
+      <td><span class="lbl">{{ t("col_lent") }}: </span>{{ loan.lent_on.isoformat() }}</td>
+      <td><span class="lbl">{{ t("col_due") }}: </span>{{ loan.due_on.isoformat() }} {% if loan.due_on < today %}<span class="pill out">{{ t("pill_overdue") }}</span>{% elif loan.renewed_count > 0 %}<span class="pill none">{{ t("pill_renewed") }}</span>{% endif %}</td>
+      <td>
+        <div class="actions">
+        {% if loan.due_on >= today and loan.renewed_count == 0 %}
+        <form method="post" action="/desk/renew" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <input type="hidden" name="barcode" value="{{ loan.copy.barcode }}">
+          <input type="hidden" name="back" value="/members/{{ member.member_no }}">
+          <button type="submit" class="secondary">{{ t("btn_renew") }}<span class="vh"> {{ loan.copy.barcode }}</span></button>
+        </form>
+        {% elif loan.renewed_count > 0 and loan.due_on >= today %}
+        <span class="muted-note">{{ t("member_renewed_once") }}</span>
+        {% endif %}
+        <form method="post" action="/desk/return" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <input type="hidden" name="barcode" value="{{ loan.copy.barcode }}">
+          <input type="hidden" name="back" value="/members/{{ member.member_no }}">
+          <button type="submit" class="secondary">{{ t("btn_return") }}<span class="vh"> {{ loan.copy.barcode }}</span></button>
+        </form>
+        </div>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">{{ t("member_no_loans") }}</p>
+{% endif %}
+
+<h2>{{ t("member_holds_heading") }}</h2>
 {% if holds %}
 <div class="table-wrap">
 <table>
-  <caption class="vh">Active holds for {{ member.member_no }}</caption>
+  <caption class="vh">{{ t("member_holds_caption", member_no=member.member_no) }}</caption>
   <thead>
     <tr>
-      <th scope="col">Title</th>
-      <th scope="col">Status</th>
-      <th scope="col">Placed</th>
-      <th scope="col"><span class="vh">Actions</span></th>
+      <th scope="col">{{ t("col_title") }}</th>
+      <th scope="col">{{ t("col_status") }}</th>
+      <th scope="col">{{ t("col_placed") }}</th>
+      <th scope="col"><span class="vh">{{ t("col_actions") }}</span></th>
     </tr>
   </thead>
   <tbody>
@@ -18,14 +79,14 @@
     <tr>
       <th scope="row">{{ hold.title }}</th>
       <td>
-        <span class="lbl">Status: </span>
+        <span class="lbl">{{ t("col_status") }}: </span>
         {% if hold.status == "ready" %}
-          <span class="pill hold">ready</span> {{ hold.barcode }}, pick up by {{ hold.expires_on.isoformat() }}
+          <span class="pill hold">{{ t("pill_ready") }}</span> {{ t("member_hold_pickup", barcode=hold.barcode, expires=hold.expires_on.isoformat()) }}
         {% else %}
-          <span class="pill none">waiting</span> #{{ hold.position }} in queue
+          <span class="pill none">{{ t("pill_waiting") }}</span> {{ t("member_hold_position", position=hold.position) }}
         {% endif %}
       </td>
-      <td><span class="lbl">Placed: </span>{{ hold.placed_on.isoformat() }}</td>
+      <td><span class="lbl">{{ t("col_placed") }}: </span>{{ hold.placed_on.isoformat() }}</td>
       <td>
         <div class="actions">
         {% if hold.status == "ready" and hold.barcode %}
@@ -34,13 +95,13 @@
           <input type="hidden" name="member_no" value="{{ member.member_no }}">
           <input type="hidden" name="barcode" value="{{ hold.barcode }}">
           <input type="hidden" name="back" value="/members/{{ member.member_no }}">
-          <button type="submit">Lend<span class="vh"> {{ hold.barcode }}</span></button>
+          <button type="submit">{{ t("btn_lend") }}<span class="vh"> {{ hold.barcode }}</span></button>
         </form>
         {% endif %}
         <form method="post" action="/holds/{{ hold.hold_id }}/cancel" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf }}">
           <input type="hidden" name="back" value="/members/{{ member.member_no }}">
-          <button type="submit" class="secondary">Cancel<span class="vh"> hold on {{ hold.title }}</span></button>
+          <button type="submit" class="secondary">{{ t("btn_cancel") }}<span class="vh">{{ t("sr_cancel_hold_on", title=hold.title) }}</span></button>
         </form>
         </div>
       </td>
@@ -50,67 +111,6 @@
 </table>
 </div>
 {% else %}
-<p class="empty">No active holds.</p>
-{% endif %}
-{% endblock %}
-{% block content %}
-<p><a href="/members">← All members</a></p>
-<h1>{{ member.name }} <span class="sub">{{ member.member_no }}</span></h1>
-<p class="totals">
-  {{ loans | length }} of {{ member.loan_limit }} allowed loans out{% if overdue %}, <strong>{{ overdue }} overdue</strong>{% endif %}.
-  {% if overdue %}Cannot borrow until the overdue {{ "loan is" if overdue == 1 else "loans are" }} returned.
-  {% elif loans | length >= member.loan_limit %}Cannot borrow: at the loan limit.
-  {% else %}Can borrow {{ member.loan_limit - loans | length }} more.{% endif %}
-</p>
-{% if done %}<p class="success" role="status">{{ done }}</p>{% endif %}
-{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<p><a class="button-link" href="/desk?member={{ member.member_no }}">Open at the lending desk</a></p>
-{% if loans %}
-<div class="table-wrap">
-<table>
-  <caption class="vh">Copies on loan to {{ member.member_no }}</caption>
-  <thead>
-    <tr>
-      <th scope="col">Copy</th>
-      <th scope="col">Title</th>
-      <th scope="col">Lent</th>
-      <th scope="col">Due</th>
-      <th scope="col"><span class="vh">Actions</span></th>
-    </tr>
-  </thead>
-  <tbody>
-  {% for loan in loans %}
-    <tr>
-      <th scope="row">{{ loan.copy.barcode }}</th>
-      <td><span class="lbl">Title: </span>{{ loan.copy.title.title }}</td>
-      <td><span class="lbl">Lent: </span>{{ loan.lent_on.isoformat() }}</td>
-      <td><span class="lbl">Due: </span>{{ loan.due_on.isoformat() }} {% if loan.due_on < today %}<span class="pill out">overdue</span>{% elif loan.renewed_count > 0 %}<span class="pill none">renewed</span>{% endif %}</td>
-      <td>
-        <div class="actions">
-        {% if loan.due_on >= today and loan.renewed_count == 0 %}
-        <form method="post" action="/desk/renew" class="inline">
-          <input type="hidden" name="csrf_token" value="{{ csrf }}">
-          <input type="hidden" name="barcode" value="{{ loan.copy.barcode }}">
-          <input type="hidden" name="back" value="/members/{{ member.member_no }}">
-          <button type="submit" class="secondary">Renew<span class="vh"> {{ loan.copy.barcode }}</span></button>
-        </form>
-        {% elif loan.renewed_count > 0 and loan.due_on >= today %}
-        <span class="muted-note">Renewed once</span>
-        {% endif %}
-        <form method="post" action="/desk/return" class="inline">
-          <input type="hidden" name="csrf_token" value="{{ csrf }}">
-          <input type="hidden" name="barcode" value="{{ loan.copy.barcode }}">
-          <input type="hidden" name="back" value="/members/{{ member.member_no }}">
-          <button type="submit" class="secondary">Return<span class="vh"> {{ loan.copy.barcode }}</span></button>
-        </form>
-        </div>
-      </td>
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-</div>
-{% else %}
-<p class="empty">No copies on loan.</p>
+<p class="empty">{{ t("member_no_holds") }}</p>
 {% endif %}
 {% endblock %}

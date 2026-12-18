@@ -116,3 +116,16 @@ tbody a, main p a { display: inline-flex; align-items: center; min-height: 44px;
 }
 .pill.hold { background: #fef3c7; color: #78350f; }
 .badge.hold { background: #fef3c7; color: #78350f; }
+
+/* Language switcher */
+.lang-switch { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; }
+.lang-switch a {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 44px; min-width: 44px; padding: 0 8px;
+  color: inherit; text-decoration: none; border-radius: 8px;
+  font-size: .9rem; font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, .4);
+}
+.lang-switch a[aria-current="true"] {
+  background: var(--card); color: var(--brand); border-color: var(--card);
+}
