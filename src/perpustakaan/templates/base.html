@@ -18,6 +18,7 @@
         <a href="/members"{% if request.url.path.startswith("/members") %} aria-current="page"{% endif %}>{{ t("nav_members") }}</a>
         <a href="/holds"{% if request.url.path == "/holds" %} aria-current="page"{% endif %}>{{ t("nav_holds") }}{% if holds_count %} <span class="badge hold" aria-hidden="true">{{ holds_count }}</span><span class="vh">{{ tn("nav_holds_sr", holds_count) }}</span>{% endif %}</a>
         <a href="/overdue"{% if request.url.path == "/overdue" %} aria-current="page"{% endif %}>{{ t("nav_overdue") }}{% if overdue_count %} <span class="badge" aria-hidden="true">{{ overdue_count }}</span><span class="vh">{{ tn("nav_overdue_sr", overdue_count) }}</span>{% endif %}</a>
+        <a href="/data"{% if request.url.path.startswith("/data") %} aria-current="page"{% endif %}>{{ t("nav_data") }}</a>
         <form method="post" action="/staff/logout" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf }}">
           <button type="submit" class="link-button">{{ t("nav_sign_out") }}</button>
