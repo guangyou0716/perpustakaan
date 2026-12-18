@@ -1,4 +1,4 @@
-"""Lending and returns, with the library's lending rules."""
+"""Lending, returns, renewals and holds, with the library's circulation rules."""
 
 from __future__ import annotations
 
@@ -9,15 +9,18 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
-from perpustakaan.models import Copy, Loan, Member
+from perpustakaan.models import Copy, Hold, Loan, Member, Title
 
 LOAN_DAYS = 14
+RENEWAL_DAYS = 7
+MAX_RENEWALS = 1
+HOLD_READY_DAYS = 3
 MAX_MEMBER_NO = 10
 MAX_BARCODE = 20
 
 
 class CirculationError(Exception):
-    """A lend or return that the rules refuse. The message is safe to show to staff."""
+    """A circulation action that the rules refuse. The message is safe to show to staff."""
 
 
 def normalise(value: str, limit: int) -> str:
@@ -54,6 +57,86 @@ def find_copy(session: Session, barcode: str) -> Copy | None:
     )
 
 
+def find_title(session: Session, title_id: int) -> Title | None:
+    return session.scalar(
+        select(Title).where(Title.id == title_id).options(joinedload(Title.copies))
+    )
+
+
+def ready_hold_for_copy(session: Session, copy_id: int) -> Hold | None:
+    return session.scalar(
+        select(Hold)
+        .where(Hold.copy_id == copy_id, Hold.status == "ready")
+        .options(
+            joinedload(Hold.member),
+            joinedload(Hold.title),
+            joinedload(Hold.copy),
+        )
+    )
+
+
+def _promote_next_hold(
+    session: Session, title_id: int, copy_id: int, today: date
+) -> Hold | None:
+    """Assign copy_id to the oldest waiting hold on title_id (FIFO)."""
+    next_hold = session.scalar(
+        select(Hold)
+        .where(Hold.title_id == title_id, Hold.status == "waiting")
+        .options(joinedload(Hold.member), joinedload(Hold.title))
+        .order_by(Hold.placed_on, Hold.id)
+        .limit(1)
+    )
+    if next_hold is None:
+        return None
+    next_hold.status = "ready"
+    next_hold.copy_id = copy_id
+    next_hold.ready_on = today
+    next_hold.expires_on = today + timedelta(days=HOLD_READY_DAYS)
+    session.flush()
+    return next_hold
+
+
+def _expire_ready_holds(session: Session, today: date) -> int:
+    """Expire ready holds whose pickup window ended before today (same transaction).
+
+    When a ready hold expires, its copy is offered to the next waiting hold on that
+    title (FIFO), or returns to the shelf if nobody else is waiting.
+    """
+    expired = list(
+        session.scalars(
+            select(Hold)
+            .where(Hold.status == "ready", Hold.expires_on < today)
+            .order_by(Hold.expires_on, Hold.id)
+        )
+    )
+    if not expired:
+        return 0
+    for hold in expired:
+        freed_copy_id = hold.copy_id
+        hold.status = "expired"
+        hold.closed_on = today
+        hold.copy_id = None
+        session.flush()
+        if (
+            freed_copy_id is not None
+            and open_loan_for_copy(session, freed_copy_id) is None
+        ):
+            _promote_next_hold(session, hold.title_id, freed_copy_id, today)
+    return len(expired)
+
+
+def expire_ready_holds(session: Session, today: date) -> int:
+    """Expire overdue ready holds and commit if any changed."""
+    try:
+        count = _expire_ready_holds(session, today)
+        if count:
+            session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    return count
+
+
 @dataclass(frozen=True)
 class MemberSummary:
     member_no: str
@@ -82,8 +165,10 @@ def list_members(session: Session, today: date) -> list[MemberSummary]:
 def lend(session: Session, member_no: str, barcode: str, today: date) -> Loan:
     """Lend the copy with this barcode to the member. Commits on success.
 
-    Refuses if the member or copy is unknown, the copy is already on loan, the member
-    has an overdue loan, or the member already has as many loans as their limit.
+    Refuses if the member or copy is unknown, the copy is already on loan, the copy is
+    reserved on the hold shelf for another member, another member is waiting in the hold
+    queue for an unheld copy of the title, the member has an overdue loan, or the member
+    already has as many loans as their limit.
     The checks and the insert run in one transaction that holds SQLite's write lock
     (BEGIN IMMEDIATE, see db.py); the partial unique index on open loans is the backstop.
     """
@@ -92,6 +177,7 @@ def lend(session: Session, member_no: str, barcode: str, today: date) -> Loan:
     if not member_no or not barcode:
         raise CirculationError("Enter both a member number and a copy barcode.")
     try:
+        _expire_ready_holds(session, today)
         member = find_member(session, member_no)
         if member is None:
             raise CirculationError(f"No member has the number {member_no}.")
@@ -104,6 +190,32 @@ def lend(session: Session, member_no: str, barcode: str, today: date) -> Loan:
                 f"Copy {barcode} is already on loan to {current.member.member_no}, "
                 f"due {current.due_on.isoformat()}. Return it first."
             )
+        ready_hold = ready_hold_for_copy(session, copy.id)
+        member_waiting_hold: Hold | None = None
+        if ready_hold is not None:
+            if ready_hold.member_id != member.id:
+                assert ready_hold.expires_on is not None
+                raise CirculationError(
+                    f"Copy {barcode} is on the hold shelf for "
+                    f"{ready_hold.member.member_no} until "
+                    f"{ready_hold.expires_on.isoformat()}."
+                )
+        else:
+            first_wait = session.scalar(
+                select(Hold)
+                .where(Hold.title_id == copy.title_id, Hold.status == "waiting")
+                .options(joinedload(Hold.member))
+                .order_by(Hold.placed_on, Hold.id)
+                .limit(1)
+            )
+            if first_wait is not None:
+                if first_wait.member_id == member.id:
+                    member_waiting_hold = first_wait
+                else:
+                    raise CirculationError(
+                        f"Someone is waiting for {copy.title.title} "
+                        f"({first_wait.member.member_no})."
+                    )
         loans = open_loans_for_member(session, member.id)
         overdue = [loan for loan in loans if loan.due_on < today]
         if overdue:
@@ -124,6 +236,13 @@ def lend(session: Session, member_no: str, barcode: str, today: date) -> Loan:
             due_on=today + timedelta(days=LOAN_DAYS),
         )
         session.add(loan)
+        if ready_hold is not None:
+            ready_hold.status = "fulfilled"
+            ready_hold.closed_on = today
+        elif member_waiting_hold is not None:
+            member_waiting_hold.status = "fulfilled"
+            member_waiting_hold.copy_id = copy.id
+            member_waiting_hold.closed_on = today
         session.commit()
     except IntegrityError as exc:
         session.rollback()
@@ -139,11 +258,16 @@ def lend(session: Session, member_no: str, barcode: str, today: date) -> Loan:
 
 
 def return_copy(session: Session, barcode: str, today: date) -> Loan:
-    """Record the return of the copy with this barcode. Commits on success."""
+    """Record the return of the copy with this barcode. Commits on success.
+
+    If anyone is waiting for the title, the returned copy is placed on the hold shelf
+    for the oldest waiting hold (FIFO) and expires after 3 days.
+    """
     barcode = normalise(barcode, MAX_BARCODE)
     if not barcode:
         raise CirculationError("Enter the barcode of the copy being returned.")
     try:
+        _expire_ready_holds(session, today)
         copy = find_copy(session, barcode)
         if copy is None:
             raise CirculationError(f"No copy has the barcode {barcode}.")
@@ -156,6 +280,8 @@ def return_copy(session: Session, barcode: str, today: date) -> Loan:
                 "which is after today."
             )
         loan.returned_on = today
+        session.flush()
+        _promote_next_hold(session, copy.title_id, copy.id, today)
         session.commit()
     except Exception:
         session.rollback()
@@ -163,17 +289,16 @@ def return_copy(session: Session, barcode: str, today: date) -> Loan:
     return loan
 
 
-RENEWAL_DAYS = 7
-MAX_RENEWALS = 1
-
-
 def title_has_waiting_holds(session: Session, title_id: int) -> bool:
-    """Whether someone is waiting for this title (holds arrive in I24-4).
-
-    A held title may not be renewed. Until the holds queue exists there are no holds,
-    so this always returns False; I24-4 replaces the body with a query on the holds.
-    """
-    return False
+    """Whether someone is waiting in the hold queue for this title."""
+    return (
+        session.scalar(
+            select(Hold.id)
+            .where(Hold.title_id == title_id, Hold.status == "waiting")
+            .limit(1)
+        )
+        is not None
+    )
 
 
 def renew(session: Session, barcode: str, today: date) -> Loan:
@@ -189,6 +314,7 @@ def renew(session: Session, barcode: str, today: date) -> Loan:
     if not barcode:
         raise CirculationError("Enter the barcode of the copy to renew.")
     try:
+        _expire_ready_holds(session, today)
         copy = find_copy(session, barcode)
         if copy is None:
             raise CirculationError(f"No copy has the barcode {barcode}.")
@@ -230,6 +356,285 @@ def renew(session: Session, barcode: str, today: date) -> Loan:
         session.rollback()
         raise
     return loan
+
+
+def place_hold(session: Session, member_no: str, title_id: int, today: date) -> Hold:
+    """Place a waiting hold on title_id for member_no. Commits on success.
+
+    Refuses if the member or title is unknown, the title has no copies, a copy is
+    currently available on the shelf, the member already holds this title, or the
+    member already has a copy of this title on loan.
+    """
+    member_no = normalise(member_no, MAX_MEMBER_NO)
+    if not member_no:
+        raise CirculationError("Enter a member number.")
+    try:
+        _expire_ready_holds(session, today)
+        member = find_member(session, member_no)
+        if member is None:
+            raise CirculationError(f"No member has the number {member_no}.")
+        title = find_title(session, title_id)
+        if title is None:
+            raise CirculationError("That title was not found.")
+        if not title.copies:
+            raise CirculationError(f"{title.title} has no copies to hold.")
+        existing = session.scalar(
+            select(Hold)
+            .where(
+                Hold.title_id == title.id,
+                Hold.member_id == member.id,
+                Hold.status.in_(("waiting", "ready")),
+            )
+            .limit(1)
+        )
+        if existing is not None:
+            if existing.status == "ready" and existing.expires_on is not None:
+                raise CirculationError(
+                    f"{member.member_no} already has a copy of {title.title} ready on "
+                    f"the hold shelf (until {existing.expires_on.isoformat()})."
+                )
+            raise CirculationError(
+                f"{member.member_no} already has a hold on {title.title}."
+            )
+        has_loan = session.scalar(
+            select(Loan.id)
+            .join(Copy, Loan.copy_id == Copy.id)
+            .where(
+                Copy.title_id == title.id,
+                Loan.member_id == member.id,
+                Loan.returned_on.is_(None),
+            )
+            .limit(1)
+        )
+        if has_loan is not None:
+            raise CirculationError(
+                f"{member.member_no} already has a copy of {title.title} on loan."
+            )
+        # Check if any copy of this title is on the open shelf right now.
+        busy_loan_ids = set(
+            session.scalars(
+                select(Loan.copy_id)
+                .join(Copy, Loan.copy_id == Copy.id)
+                .where(Copy.title_id == title.id, Loan.returned_on.is_(None))
+            )
+        )
+        busy_hold_ids = set(
+            session.scalars(
+                select(Hold.copy_id).where(
+                    Hold.title_id == title.id,
+                    Hold.status == "ready",
+                    Hold.copy_id.is_not(None),
+                )
+            )
+        )
+        shelf_copy = next(
+            (
+                c
+                for c in sorted(title.copies, key=lambda c: c.barcode)
+                if c.id not in busy_loan_ids and c.id not in busy_hold_ids
+            ),
+            None,
+        )
+        if shelf_copy is not None:
+            raise CirculationError(
+                f"Copy {shelf_copy.barcode} of {title.title} is on the shelf. "
+                "Lend it directly instead of placing a hold."
+            )
+        hold = Hold(
+            title_id=title.id,
+            member_id=member.id,
+            placed_on=today,
+            status="waiting",
+        )
+        session.add(hold)
+        session.commit()
+        session.refresh(hold)
+        # Load relationships for callers after commit.
+        hold.title  # noqa: B018
+        hold.member  # noqa: B018
+    except IntegrityError as exc:
+        session.rollback()
+        raise CirculationError(
+            f"{member_no} already has an active hold on this title."
+        ) from exc
+    except Exception:
+        session.rollback()
+        raise
+    return hold
+
+
+def cancel_hold(
+    session: Session, hold_id: int, today: date
+) -> tuple[Hold, Hold | None]:
+    """Cancel an active (waiting or ready) hold. Commits on success.
+
+    Returns (cancelled_hold, promoted_hold_or_None). If the cancelled hold had a copy
+    on the hold shelf, that copy is promoted to the next waiting hold on the title.
+    """
+    try:
+        _expire_ready_holds(session, today)
+        hold = session.scalar(
+            select(Hold)
+            .where(Hold.id == hold_id)
+            .options(
+                joinedload(Hold.title),
+                joinedload(Hold.member),
+                joinedload(Hold.copy),
+            )
+        )
+        if hold is None:
+            raise CirculationError("That hold was not found.")
+        if hold.status not in ("waiting", "ready"):
+            raise CirculationError(f"That hold is already {hold.status}.")
+        freed_copy_id = hold.copy_id if hold.status == "ready" else None
+        hold.status = "cancelled"
+        hold.closed_on = today
+        hold.copy_id = None
+        session.flush()
+        promoted: Hold | None = None
+        if freed_copy_id is not None:
+            promoted = _promote_next_hold(session, hold.title_id, freed_copy_id, today)
+            if promoted is not None:
+                promoted.copy  # noqa: B018
+                promoted.member  # noqa: B018
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    return hold, promoted
+
+
+@dataclass(frozen=True)
+class HoldRow:
+    hold_id: int
+    title_id: int
+    title: str
+    member_no: str
+    member_name: str
+    status: str
+    placed_on: date
+    barcode: str | None
+    ready_on: date | None
+    expires_on: date | None
+    position: int | None
+
+
+def _waiting_positions(session: Session) -> dict[int, int]:
+    """Map waiting hold.id -> 1-based FIFO position within its title."""
+    rows = session.execute(
+        select(Hold.id, Hold.title_id)
+        .where(Hold.status == "waiting")
+        .order_by(Hold.title_id, Hold.placed_on, Hold.id)
+    )
+    positions: dict[int, int] = {}
+    counts: dict[int, int] = {}
+    for hold_id, title_id in rows:
+        pos = counts.get(title_id, 0) + 1
+        counts[title_id] = pos
+        positions[hold_id] = pos
+    return positions
+
+
+def list_active_holds(
+    session: Session, today: date
+) -> tuple[list[HoldRow], list[HoldRow]]:
+    """Return (ready_holds, waiting_holds) after expiring any past-due ready holds."""
+    expire_ready_holds(session, today)
+    positions = _waiting_positions(session)
+    ready_stmt = (
+        select(Hold)
+        .where(Hold.status == "ready")
+        .options(
+            joinedload(Hold.title),
+            joinedload(Hold.member),
+            joinedload(Hold.copy),
+        )
+        .order_by(Hold.expires_on, Hold.id)
+    )
+    waiting_stmt = (
+        select(Hold)
+        .join(Title, Hold.title_id == Title.id)
+        .where(Hold.status == "waiting")
+        .options(joinedload(Hold.title), joinedload(Hold.member))
+        .order_by(func.lower(Title.title), Hold.placed_on, Hold.id)
+    )
+    ready_rows = [
+        HoldRow(
+            hold_id=h.id,
+            title_id=h.title_id,
+            title=h.title.title,
+            member_no=h.member.member_no,
+            member_name=h.member.name,
+            status=h.status,
+            placed_on=h.placed_on,
+            barcode=h.copy.barcode if h.copy else None,
+            ready_on=h.ready_on,
+            expires_on=h.expires_on,
+            position=None,
+        )
+        for h in session.scalars(ready_stmt)
+    ]
+    waiting_rows = [
+        HoldRow(
+            hold_id=h.id,
+            title_id=h.title_id,
+            title=h.title.title,
+            member_no=h.member.member_no,
+            member_name=h.member.name,
+            status=h.status,
+            placed_on=h.placed_on,
+            barcode=None,
+            ready_on=None,
+            expires_on=None,
+            position=positions.get(h.id),
+        )
+        for h in session.scalars(waiting_stmt)
+    ]
+    return ready_rows, waiting_rows
+
+
+def active_holds_for_member(
+    session: Session, member_id: int, today: date
+) -> list[HoldRow]:
+    """Active holds (ready first, then waiting) for one member."""
+    expire_ready_holds(session, today)
+    positions = _waiting_positions(session)
+    stmt = (
+        select(Hold)
+        .where(Hold.member_id == member_id, Hold.status.in_(("ready", "waiting")))
+        .options(
+            joinedload(Hold.title),
+            joinedload(Hold.member),
+            joinedload(Hold.copy),
+        )
+        .order_by(Hold.status, Hold.placed_on, Hold.id)
+    )
+    return [
+        HoldRow(
+            hold_id=h.id,
+            title_id=h.title_id,
+            title=h.title.title,
+            member_no=h.member.member_no,
+            member_name=h.member.name,
+            status=h.status,
+            placed_on=h.placed_on,
+            barcode=h.copy.barcode if h.copy else None,
+            ready_on=h.ready_on,
+            expires_on=h.expires_on,
+            position=positions.get(h.id) if h.status == "waiting" else None,
+        )
+        for h in session.scalars(stmt)
+    ]
+
+
+def count_active_holds(session: Session, today: date) -> int:
+    expire_ready_holds(session, today)
+    return (
+        session.scalar(
+            select(func.count(Hold.id)).where(Hold.status.in_(("waiting", "ready")))
+        )
+        or 0
+    )
 
 
 @dataclass(frozen=True)

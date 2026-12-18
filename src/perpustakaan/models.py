@@ -25,6 +25,9 @@ class Title(Base):
     copies: Mapped[list[Copy]] = relationship(
         back_populates="title", cascade="all, delete-orphan"
     )
+    holds: Mapped[list[Hold]] = relationship(
+        back_populates="title", cascade="all, delete-orphan"
+    )
 
     __table_args__ = (
         CheckConstraint("language IN ('ms','en','zh','ta')", name="ck_titles_language"),
@@ -55,6 +58,7 @@ class Member(Base):
     name: Mapped[str] = mapped_column(String(100))
     loan_limit: Mapped[int] = mapped_column(default=3)
     loans: Mapped[list[Loan]] = relationship(back_populates="member")
+    holds: Mapped[list[Hold]] = relationship(back_populates="member")
 
     __table_args__ = (
         CheckConstraint("loan_limit BETWEEN 1 AND 20", name="ck_members_loan_limit"),
@@ -95,9 +99,75 @@ class Loan(Base):
     )
 
 
+class Hold(Base):
+    """A member's reservation on a title. FIFO per title.
+
+    Statuses:
+    - waiting: in the queue for any copy of the title.
+    - ready: a specific copy is set aside on the hold shelf until expires_on.
+    - fulfilled: the member borrowed the held copy.
+    - cancelled: staff cancelled the hold.
+    - expired: the ready hold was not picked up by expires_on.
+    """
+
+    __tablename__ = "holds"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title_id: Mapped[int] = mapped_column(
+        ForeignKey("titles.id", ondelete="CASCADE"), index=True
+    )
+    member_id: Mapped[int] = mapped_column(ForeignKey("members.id"), index=True)
+    copy_id: Mapped[int | None] = mapped_column(ForeignKey("copies.id"), index=True)
+    placed_on: Mapped[date]
+    status: Mapped[str] = mapped_column(String(12), default="waiting")
+    ready_on: Mapped[date | None]
+    expires_on: Mapped[date | None]
+    closed_on: Mapped[date | None]
+
+    title: Mapped[Title] = relationship(back_populates="holds")
+    member: Mapped[Member] = relationship(back_populates="holds")
+    copy: Mapped[Copy | None] = relationship()
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('waiting','ready','fulfilled','cancelled','expired')",
+            name="ck_holds_status",
+        ),
+        CheckConstraint(
+            "(status = 'ready' AND copy_id IS NOT NULL AND ready_on IS NOT NULL "
+            "AND expires_on IS NOT NULL AND expires_on >= ready_on) OR (status != 'ready')",
+            name="ck_holds_ready_fields",
+        ),
+        Index(
+            "uq_holds_active_member_title",
+            "title_id",
+            "member_id",
+            unique=True,
+            sqlite_where=text("status IN ('waiting', 'ready')"),
+        ),
+        Index(
+            "uq_holds_ready_copy",
+            "copy_id",
+            unique=True,
+            sqlite_where=text("status = 'ready'"),
+        ),
+    )
+
+
 OPEN_LOAN_INDEX_SQL = (
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_loans_open_copy "
     "ON loans (copy_id) WHERE returned_on IS NULL"
+)
+
+HOLD_INDEXES_SQL = (
+    (
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_holds_active_member_title "
+        "ON holds (title_id, member_id) WHERE status IN ('waiting', 'ready')"
+    ),
+    (
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_holds_ready_copy "
+        "ON holds (copy_id) WHERE status = 'ready'"
+    ),
 )
 
 # Databases made by I24-1/I24-2 have no renewal columns. create_all does not alter existing

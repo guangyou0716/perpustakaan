@@ -1,5 +1,58 @@
 {% extends "base.html" %}
-{% block title %}{{ member.member_no }} · Members · perpustakaan{% endblock %}
+{% block title %}{{ member.member_no }} · Members · perpustakaan
+<h2>Holds</h2>
+{% if holds %}
+<div class="table-wrap">
+<table>
+  <caption class="vh">Active holds for {{ member.member_no }}</caption>
+  <thead>
+    <tr>
+      <th scope="col">Title</th>
+      <th scope="col">Status</th>
+      <th scope="col">Placed</th>
+      <th scope="col"><span class="vh">Actions</span></th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for hold in holds %}
+    <tr>
+      <th scope="row">{{ hold.title }}</th>
+      <td>
+        <span class="lbl">Status: </span>
+        {% if hold.status == "ready" %}
+          <span class="pill hold">ready</span> {{ hold.barcode }}, pick up by {{ hold.expires_on.isoformat() }}
+        {% else %}
+          <span class="pill none">waiting</span> #{{ hold.position }} in queue
+        {% endif %}
+      </td>
+      <td><span class="lbl">Placed: </span>{{ hold.placed_on.isoformat() }}</td>
+      <td>
+        <div class="actions">
+        {% if hold.status == "ready" and hold.barcode %}
+        <form method="post" action="/desk/lend" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <input type="hidden" name="member_no" value="{{ member.member_no }}">
+          <input type="hidden" name="barcode" value="{{ hold.barcode }}">
+          <input type="hidden" name="back" value="/members/{{ member.member_no }}">
+          <button type="submit">Lend<span class="vh"> {{ hold.barcode }}</span></button>
+        </form>
+        {% endif %}
+        <form method="post" action="/holds/{{ hold.hold_id }}/cancel" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <input type="hidden" name="back" value="/members/{{ member.member_no }}">
+          <button type="submit" class="secondary">Cancel<span class="vh"> hold on {{ hold.title }}</span></button>
+        </form>
+        </div>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">No active holds.</p>
+{% endif %}
+{% endblock %}
 {% block content %}
 <p><a href="/members">← All members</a></p>
 <h1>{{ member.name }} <span class="sub">{{ member.member_no }}</span></h1>

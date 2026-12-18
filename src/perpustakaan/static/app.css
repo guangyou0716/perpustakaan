@@ -108,3 +108,11 @@ tbody a, main p a { display: inline-flex; align-items: center; min-height: 44px;
 }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .muted-note { color: var(--muted); font-size: .9rem; }
+
+/* Holds queue */
+.stack select {
+  min-height: 44px; padding: 8px 12px; font: inherit;
+  border: 1px solid var(--muted); border-radius: 8px; background: var(--card); color: var(--ink);
+}
+.pill.hold { background: #fef3c7; color: #78350f; }
+.badge.hold { background: #fef3c7; color: #78350f; }

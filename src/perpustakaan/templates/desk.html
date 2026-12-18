@@ -43,6 +43,10 @@
       <p class="notice">{{ copy.barcode }} ({{ copy.title.title }}) is on loan to
         <a href="/members/{{ copy_loan.member.member_no }}">{{ copy_loan.member.member_no }}</a>,
         due {{ copy_loan.due_on.isoformat() }}{% if copy_loan.due_on < today %} <span class="pill out">overdue</span>{% endif %}.</p>
+    {% elif copy_hold %}
+      <p class="notice">{{ copy.barcode }} ({{ copy.title.title }}) is on the hold shelf for
+        <a href="/members/{{ copy_hold.member.member_no }}">{{ copy_hold.member.member_no }}</a>
+        until {{ copy_hold.expires_on.isoformat() }} <span class="pill hold">ready</span>.</p>
     {% else %}
       <p class="notice">{{ copy.barcode }} ({{ copy.title.title }}) is on the shelf.</p>
     {% endif %}

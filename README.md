@@ -3,11 +3,11 @@
 A lending desk for small community libraries, school resource centres (*pusat sumber sekolah*) and reading
 corners. It shows the **catalogue** (every title with how many of its copies are on the shelf, and a search by
 title, author or ISBN). After staff sign-in it also has a **lending desk** for lending and returning copies and
-a **members** list showing who can borrow, renewals and an **overdue** list.
+a **members** list showing who can borrow, renewals, an **overdue** list and a **holds** queue.
 
-> Status: early MVP. Working now: catalogue with availability and search, staff sign-in, members, lending and
-> returns with the lending rules below, renewals and an overdue list. Not built yet: holds. There is no hosted demo
-> (it is a server app with a SQLite database); run it locally as below.
+> Status: MVP core circulation complete. Working now: catalogue with availability and search, staff sign-in,
+> members, lending and returns with the lending rules below, renewals, an overdue list and a FIFO holds queue.
+> There is no hosted demo (it is a server app with a SQLite database); run it locally as below.
 
 ## Screenshots
 
@@ -26,6 +26,10 @@ a **members** list showing who can borrow, renewals and an **overdue** list.
 | Overdue loans (desktop) | Overdue loans (phone, 390 px) |
 |---|---|
 | ![Overdue loans page on desktop: navigation with an overdue count, and a table of overdue loans with member, title, copy, lent and due dates, days overdue and a Return button](docs/overdue-desktop.png) | ![Overdue loans page on a phone: the overdue loan shown as a card with labelled dates, days overdue and a Return button](docs/overdue-mobile.png) |
+
+| Holds queue (desktop) | Holds queue (phone, 390 px) |
+|---|---|
+| ![Holds page on desktop: place-a-hold form, ready-for-pickup table with copy, title, member, expiry and Lend/Cancel buttons, and FIFO waiting queue](docs/holds-desktop.png) | ![Holds page on a phone: place-a-hold form, ready-for-pickup card and waiting-queue card stacked](docs/holds-mobile.png) |
 
 | Member with an overdue loan | Staff sign-in |
 |---|---|
@@ -57,7 +61,7 @@ uv run python -m perpustakaan --seed --dev-staff
 ## What the catalogue shows
 
 - One row per title: title, ISBN if it has one, author, language (Bahasa Melayu, English, 中文, தமிழ்) and
-  availability: `2 of 3` on the shelf, `all 2 on loan`, or `no copies`.
+  availability: `2 of 3` on the shelf, `all 2 on loan` (or `all 2 out/held`), or `no copies`, plus hold counts when copies are on the hold shelf or members are waiting.
 - A copy counts as on loan while its loan has no return date; returned loans do not.
 - The line above the table sums the titles and copies shown, so a search shows the totals of its results.
 - Search matches any part of the title, author or ISBN, ignoring case. `%` and `_` are searched as normal
@@ -69,14 +73,18 @@ uv run python -m perpustakaan --seed --dev-staff
 - **Staff sign-in** (`/staff/login`): one staff password, checked against a scrypt hash from
   `PERPUSTAKAAN_STAFF_PASSWORD_HASH`. A successful sign-in sets a signed session cookie (HMAC-SHA256,
   `HttpOnly`, `SameSite=Lax`, `Secure` on HTTPS, 8 hours). The signing key is random for each server
-  start, so a restart signs staff out. `/desk`, `/members`, `/members/<member no>` and `/overdue` redirect to the
-  sign-in page when not signed in. Every POST form (sign-in, sign-out, lend, return, renew) carries a CSRF token that
-  is checked on the server. After sign-in the browser only goes on to `/desk`, `/overdue` or a members page on this site.
+  start, so a restart signs staff out. `/desk`, `/members`, `/members/<member no>`, `/holds` and `/overdue` redirect to the
+  sign-in page when not signed in. Every POST form (sign-in, sign-out, lend, return, renew, place hold, cancel hold) carries a CSRF token that
+  is checked on the server. After sign-in the browser only goes on to `/desk`, `/holds`, `/overdue` or a members page on this site.
 - **Members** (`/members`): each member with copies on loan out of their loan limit, how many are overdue,
   and whether they can borrow. A member's page lists their current loans with lent and due dates, and Renew and Return buttons for each loan.
 - **Lending desk** (`/desk`): lend a copy (member number + copy barcode), return a copy (barcode), look up
   whether a copy is on the shelf or who has it, and show a member's loans with Renew and Return buttons per copy.
   A refused lend, return or renewal shows the reason on the page.
+- **Holds queue** (`/holds`): place a hold for a member on any title whose copies are all out or held, see copies
+  **Ready for pickup** on the hold shelf (with Lend and Cancel buttons) and the FIFO **Waiting queue** (with
+  queue position and Cancel). Active holds also appear on each member's page, and the navigation shows the active
+  hold count next to **Holds**.
 - **Overdue loans** (`/overdue`): every open loan whose due date is before today, most overdue first, with the
   member (linked to their page), title and copy barcode, lent and due dates, days overdue and a Return button.
   While signed in, the navigation shows the number of overdue loans next to **Overdue**.
@@ -98,13 +106,20 @@ Lending rules:
   SQLite cannot add a check to an existing table, triggers refuse a `renewed_count` outside 0 to 1 and refuse
   lowering it. Databases from the earlier versions get the `renewed_count` and `renewed_on` columns when the app
   starts.
-- A renewal will also be refused when someone is waiting for the title. Holds are not built yet, so this check
-  does nothing for now.
+- A renewal is refused when someone is waiting in the hold queue for the title.
+- **Holds**: FIFO per title. A hold can be placed only when no copy of the title is currently on the shelf, the
+  member does not already hold the title, and the member does not already have a copy of it on loan. When a copy
+  is returned and someone is waiting for its title, that copy is set aside on the hold shelf (`ready`) for the
+  oldest waiting hold for 3 days (inclusive of the expiry date); nobody else can borrow it while ready. Lending
+  it to the holding member fulfills the hold. If a ready hold expires or is cancelled, its copy advances to the
+  next waiting hold (FIFO) or returns to the shelf. Partial unique indexes enforce at most one active hold per
+  member per title and at most one ready hold per copy.
 
 ## Data
 
-Tables: `titles`, `copies` (one barcode each), `members` and `loans` (a loan is open while `returned_on` is
-empty). A partial unique index allows only one open loan per copy. SQLite checks the language, the member loan limit (1 to 20) and that due and return dates are not before
+Tables: `titles`, `copies` (one barcode each), `members`, `loans` (a loan is open while `returned_on` is
+empty) and `holds` (`waiting`, `ready`, `fulfilled`, `cancelled`, `expired`). Partial unique indexes allow only
+one open loan per copy, one active hold per member per title, and one ready hold per copy. SQLite checks the language, the member loan limit (1 to 20) and that due and return dates are not before
 the loan date. All demo titles, authors, members and ISBNs are invented; the ISBNs use the made-up prefix
 `9780000000`.
 

@@ -16,6 +16,7 @@
       {% if staff %}
         <a href="/desk"{% if request.url.path == "/desk" %} aria-current="page"{% endif %}>Desk</a>
         <a href="/members"{% if request.url.path.startswith("/members") %} aria-current="page"{% endif %}>Members</a>
+        <a href="/holds"{% if request.url.path == "/holds" %} aria-current="page"{% endif %}>Holds{% if holds_count %} <span class="badge hold" aria-hidden="true">{{ holds_count }}</span><span class="vh">, {{ holds_count }} active {{ "hold" if holds_count == 1 else "holds" }}</span>{% endif %}</a>
         <a href="/overdue"{% if request.url.path == "/overdue" %} aria-current="page"{% endif %}>Overdue{% if overdue_count %} <span class="badge" aria-hidden="true">{{ overdue_count }}</span><span class="vh">, {{ overdue_count }} overdue {{ "loan" if overdue_count == 1 else "loans" }}</span>{% endif %}</a>
         <form method="post" action="/staff/logout" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf }}">
