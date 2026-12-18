@@ -1,0 +1,17 @@
+{
+  "name": "perpustakaan-e2e",
+  "private": true,
+  "description": "Browser tests for perpustakaan: Playwright + axe at 390 px and 1280 px against the real FastAPI server.",
+  "license": "MIT",
+  "scripts": {
+    "test": "playwright test",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.66.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
