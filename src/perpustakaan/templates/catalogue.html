@@ -39,9 +39,12 @@
         {% if r.copies == 0 %}
           <span class="pill none">no copies</span>
         {% elif r.available == 0 %}
-          <span class="pill out">all {{ r.copies }} on loan</span>
+          <span class="pill out">all {{ r.copies }} {% if r.held_ready %}out/held{% else %}on loan{% endif %}</span>
         {% else %}
           <span class="pill in">{{ r.available }} of {{ r.copies }}</span>
+        {% endif %}
+        {% if r.held_ready or r.waiting_holds %}
+          <span class="isbn">{% if r.held_ready %}{{ r.held_ready }} on hold shelf{% endif %}{% if r.held_ready and r.waiting_holds %} · {% endif %}{% if r.waiting_holds %}{{ r.waiting_holds }} waiting{% endif %}</span>
         {% endif %}
       </td>
     </tr>

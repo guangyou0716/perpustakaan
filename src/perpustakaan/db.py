@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from perpustakaan.models import (
+    HOLD_INDEXES_SQL,
     LOAN_COLUMNS_SQL,
     OPEN_LOAN_INDEX_SQL,
     RENEWED_ONCE_TRIGGERS_SQL,
@@ -42,6 +43,8 @@ def make_engine(path: str) -> Engine:
     # create_all does not add new indexes to tables that already exist (databases from I24-1).
     with engine.begin() as conn:
         conn.execute(text(OPEN_LOAN_INDEX_SQL))
+        for idx in HOLD_INDEXES_SQL:
+            conn.execute(text(idx))
     _add_renewal_columns(engine)
     with engine.begin() as conn:
         for trigger in RENEWED_ONCE_TRIGGERS_SQL:

@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block title %}Holds · perpustakaan{% endblock %}
+{% block content %}
+<h1>Holds</h1>
+<p class="totals">Today is {{ today.isoformat() }}. Holds are filled in order placed (FIFO). A returned copy waits on the hold shelf for 3 days.</p>
+{% if done %}<p class="success" role="status">{{ done }}</p>{% endif %}
+{% if error %}<p class="error" role="alert" id="hold-error">{{ error }}</p>{% endif %}
+
+<section class="card" aria-labelledby="place-hold-h">
+  <h2 id="place-hold-h">Place a hold</h2>
+  <form method="post" action="/holds/place" class="stack narrow">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label for="hold_member_no">Member number</label>
+    <input id="hold_member_no" name="member_no" value="{{ member_no }}" maxlength="40" autocomplete="off" required{% if error %} aria-describedby="hold-error"{% endif %}>
+    <label for="hold_title_id">Title</label>
+    <select id="hold_title_id" name="title_id" required{% if error %} aria-describedby="hold-error"{% endif %}>
+      <option value="">Choose a title…</option>
+      {% for t in titles %}
+        <option value="{{ t.id }}"{% if selected_title_id == t.id %} selected{% endif %}>{{ t.title }} ({% if t.copies == 0 %}no copies{% elif t.available == 0 %}all {{ t.copies }} out/held{% else %}{{ t.available }} of {{ t.copies }} on shelf{% endif %})</option>
+      {% endfor %}
+    </select>
+    <button type="submit">Place hold</button>
+  </form>
+</section>
+
+<section class="card" aria-labelledby="ready-h">
+  <h2 id="ready-h">Ready for pickup ({{ ready_holds | length }})</h2>
+  {% if ready_holds %}
+  <div class="table-wrap">
+  <table>
+    <caption class="vh">Holds ready on the hold shelf</caption>
+    <thead>
+      <tr>
+        <th scope="col">Copy</th>
+        <th scope="col">Title</th>
+        <th scope="col">Member</th>
+        <th scope="col">Expires</th>
+        <th scope="col"><span class="vh">Actions</span></th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for hold in ready_holds %}
+      <tr>
+        <th scope="row">{{ hold.barcode }}</th>
+        <td><span class="lbl">Title: </span>{{ hold.title }}</td>
+        <td><span class="lbl">Member: </span><a href="/members/{{ hold.member_no }}">{{ hold.member_no }}</a> {{ hold.member_name }}</td>
+        <td><span class="lbl">Expires: </span>{{ hold.expires_on.isoformat() }} <span class="pill hold">ready</span></td>
+        <td>
+          <div class="actions">
+          <form method="post" action="/desk/lend" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <input type="hidden" name="member_no" value="{{ hold.member_no }}">
+            <input type="hidden" name="barcode" value="{{ hold.barcode }}">
+            <input type="hidden" name="back" value="/holds">
+            <button type="submit">Lend<span class="vh"> {{ hold.barcode }} to {{ hold.member_no }}</span></button>
+          </form>
+          <form method="post" action="/holds/{{ hold.hold_id }}/cancel" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <input type="hidden" name="back" value="/holds">
+            <button type="submit" class="secondary">Cancel<span class="vh"> hold for {{ hold.member_no }}</span></button>
+          </form>
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="empty">No copies waiting on the hold shelf.</p>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="waiting-h">
+  <h2 id="waiting-h">Waiting queue ({{ waiting_holds | length }})</h2>
+  {% if waiting_holds %}
+  <div class="table-wrap">
+  <table>
+    <caption class="vh">Members waiting for titles</caption>
+    <thead>
+      <tr>
+        <th scope="col">Queue</th>
+        <th scope="col">Title</th>
+        <th scope="col">Member</th>
+        <th scope="col">Placed</th>
+        <th scope="col"><span class="vh">Actions</span></th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for hold in waiting_holds %}
+      <tr>
+        <th scope="row">#{{ hold.position }}</th>
+        <td><span class="lbl">Title: </span>{{ hold.title }}</td>
+        <td><span class="lbl">Member: </span><a href="/members/{{ hold.member_no }}">{{ hold.member_no }}</a> {{ hold.member_name }}</td>
+        <td><span class="lbl">Placed: </span>{{ hold.placed_on.isoformat() }}</td>
+        <td>
+          <form method="post" action="/holds/{{ hold.hold_id }}/cancel" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <input type="hidden" name="back" value="/holds">
+            <button type="submit" class="secondary">Cancel<span class="vh"> hold for {{ hold.member_no }} on {{ hold.title }}</span></button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="empty">No members waiting in the hold queue.</p>
+  {% endif %}
+</section>
+{% endblock %}
