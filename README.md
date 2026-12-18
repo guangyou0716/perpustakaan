@@ -6,7 +6,7 @@ title, author or ISBN). After staff sign-in it also has a **lending desk** for l
 a **members** list showing who can borrow, renewals, an **overdue** list and a **holds** queue.
 
 > Status: MVP core circulation complete. Working now: catalogue with availability and search, staff sign-in,
-> members, lending and returns with the lending rules below, renewals, an overdue list and a FIFO holds queue.
+> members, lending and returns with the lending rules below, renewals, an overdue list, a FIFO holds queue and an English / Bahasa Melayu (EN/BM) UI.
 > There is no hosted demo (it is a server app with a SQLite database); run it locally as below.
 
 ## Screenshots
@@ -35,6 +35,10 @@ a **members** list showing who can borrow, renewals, an **overdue** list and a *
 |---|---|
 | ![Member page: one copy on loan, overdue, and a note that the member cannot borrow until it is returned](docs/member-detail-desktop.png) | ![Staff sign-in page with a password field](docs/login-desktop.png) |
 
+| Bahasa Melayu UI — Katalog (desktop) | Bahasa Melayu UI — Kaunter (phone, 390 px) |
+|---|---|
+| ![Catalogue page in Bahasa Melayu on desktop with EN/BM language switcher](docs/catalogue-bm-desktop.png) | ![Lending desk in Bahasa Melayu on a phone with EN/BM language switcher](docs/desk-bm-mobile.png) |
+
 ## Run
 
 ```sh
@@ -57,6 +61,13 @@ PERPUSTAKAAN_STAFF_PASSWORD_HASH='<printed hash>' uv run python -m perpustakaan 
 # Local demo only: a random staff password is printed at startup. Refused unless listening on localhost.
 uv run python -m perpustakaan --seed --dev-staff
 ```
+
+## Bilingual UI (EN / BM)
+
+Every page — public catalogue, staff sign-in, lending desk, members, holds, overdue list, confirmation banners and
+circulation errors — supports **English** (`en`, default) and **Bahasa Melayu** (`ms`). Use the **EN / BM**
+toggle in the header (`/lang/en`, `/lang/ms`, stored in an `HttpOnly; SameSite=Lax` cookie) or pass `?lang=ms`
+/ `?lang=en` on any GET URL to override for a single request.
 
 ## What the catalogue shows
 

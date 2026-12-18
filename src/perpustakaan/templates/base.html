@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{ lang }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,29 +7,33 @@
   <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}">
 </head>
 <body>
-  <a class="skip" href="#main">Skip to content</a>
+  <a class="skip" href="#main">{{ t("skip_to_content") }}</a>
   <header class="top">
     <a class="brand" href="/">perpustakaan</a>
-    <span class="tag">library lending desk</span>
-    <nav class="nav" aria-label="Main">
-      <a href="/"{% if request.url.path == "/" %} aria-current="page"{% endif %}>Catalogue</a>
+    <span class="tag">{{ t("tagline") }}</span>
+    <nav class="nav" aria-label="{{ t('nav_label') }}">
+      <a href="/"{% if request.url.path == "/" %} aria-current="page"{% endif %}>{{ t("nav_catalogue") }}</a>
       {% if staff %}
-        <a href="/desk"{% if request.url.path == "/desk" %} aria-current="page"{% endif %}>Desk</a>
-        <a href="/members"{% if request.url.path.startswith("/members") %} aria-current="page"{% endif %}>Members</a>
-        <a href="/holds"{% if request.url.path == "/holds" %} aria-current="page"{% endif %}>Holds{% if holds_count %} <span class="badge hold" aria-hidden="true">{{ holds_count }}</span><span class="vh">, {{ holds_count }} active {{ "hold" if holds_count == 1 else "holds" }}</span>{% endif %}</a>
-        <a href="/overdue"{% if request.url.path == "/overdue" %} aria-current="page"{% endif %}>Overdue{% if overdue_count %} <span class="badge" aria-hidden="true">{{ overdue_count }}</span><span class="vh">, {{ overdue_count }} overdue {{ "loan" if overdue_count == 1 else "loans" }}</span>{% endif %}</a>
+        <a href="/desk"{% if request.url.path == "/desk" %} aria-current="page"{% endif %}>{{ t("nav_desk") }}</a>
+        <a href="/members"{% if request.url.path.startswith("/members") %} aria-current="page"{% endif %}>{{ t("nav_members") }}</a>
+        <a href="/holds"{% if request.url.path == "/holds" %} aria-current="page"{% endif %}>{{ t("nav_holds") }}{% if holds_count %} <span class="badge hold" aria-hidden="true">{{ holds_count }}</span><span class="vh">{{ tn("nav_holds_sr", holds_count) }}</span>{% endif %}</a>
+        <a href="/overdue"{% if request.url.path == "/overdue" %} aria-current="page"{% endif %}>{{ t("nav_overdue") }}{% if overdue_count %} <span class="badge" aria-hidden="true">{{ overdue_count }}</span><span class="vh">{{ tn("nav_overdue_sr", overdue_count) }}</span>{% endif %}</a>
         <form method="post" action="/staff/logout" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf }}">
-          <button type="submit" class="link-button">Sign out</button>
+          <button type="submit" class="link-button">{{ t("nav_sign_out") }}</button>
         </form>
       {% else %}
-        <a href="/staff/login"{% if request.url.path == "/staff/login" %} aria-current="page"{% endif %}>Staff sign-in</a>
+        <a href="/staff/login"{% if request.url.path == "/staff/login" %} aria-current="page"{% endif %}>{{ t("nav_sign_in") }}</a>
       {% endif %}
+      <span class="lang-switch" role="group" aria-label="{{ t('lang_switch_label') }}">
+        <a href="/lang/en?next={{ lang_next | urlencode }}" lang="en"{% if lang == "en" %} aria-current="true"{% endif %}>EN</a>
+        <a href="/lang/ms?next={{ lang_next | urlencode }}" lang="ms"{% if lang == "ms" %} aria-current="true"{% endif %}>BM</a>
+      </span>
     </nav>
   </header>
   <main id="main">
     {% block content %}{% endblock %}
   </main>
-  <footer class="foot">Demo data is made up. perpustakaan is an open-source portfolio project.</footer>
+  <footer class="foot">{{ t("footer") }}</footer>
 </body>
 </html>

@@ -1,32 +1,32 @@
 {% extends "base.html" %}
-{% block title %}Catalogue · perpustakaan{% endblock %}
+{% block title %}{{ t("cat_title") }} · perpustakaan{% endblock %}
 {% block content %}
-<h1>Catalogue</h1>
+<h1>{{ t("cat_title") }}</h1>
 <form class="search" method="get" action="/" role="search">
-  <label for="q">Search by title, author or ISBN</label>
+  <label for="q">{{ t("cat_search_label") }}</label>
   <div class="search-row">
     <input id="q" name="q" type="search" value="{{ q }}" maxlength="100" autocomplete="off">
-    <button type="submit">Search</button>
-    {% if q %}<a class="clear" href="/">Clear</a>{% endif %}
+    <button type="submit">{{ t("btn_search") }}</button>
+    {% if q %}<a class="clear" href="/">{{ t("btn_clear") }}</a>{% endif %}
   </div>
 </form>
 
 <p class="totals" role="status">
-  {% if q %}Results for “{{ q }}”: {% endif %}
-  {{ totals.titles }} {{ "title" if totals.titles == 1 else "titles" }},
-  {{ totals.available }} of {{ totals.copies }} {{ "copy" if totals.copies == 1 else "copies" }} on the shelf
+  {% if q %}{{ t("cat_results_for", q=q) }}{% endif %}
+  {{ tn("cat_totals_titles", totals.titles) }},
+  {{ tn("cat_totals_copies", totals.copies, available=totals.available, copies=totals.copies) }}
 </p>
 
 {% if rows %}
 <div class="table-wrap">
 <table>
-  <caption class="vh">Catalogue titles</caption>
+  <caption class="vh">{{ t("cat_caption") }}</caption>
   <thead>
     <tr>
-      <th scope="col">Title</th>
-      <th scope="col">Author</th>
-      <th scope="col">Language</th>
-      <th scope="col" class="num">Available</th>
+      <th scope="col">{{ t("col_title") }}</th>
+      <th scope="col">{{ t("col_author") }}</th>
+      <th scope="col">{{ t("col_language") }}</th>
+      <th scope="col" class="num">{{ t("col_available") }}</th>
     </tr>
   </thead>
   <tbody>
@@ -37,14 +37,14 @@
       <td lang="{{ r.language }}">{{ languages[r.language] }}</td>
       <td class="num">
         {% if r.copies == 0 %}
-          <span class="pill none">no copies</span>
+          <span class="pill none">{{ t("pill_no_copies") }}</span>
         {% elif r.available == 0 %}
-          <span class="pill out">all {{ r.copies }} {% if r.held_ready %}out/held{% else %}on loan{% endif %}</span>
+          <span class="pill out">{% if r.held_ready %}{{ t("pill_all_out_held", n=r.copies) }}{% else %}{{ t("pill_all_on_loan", n=r.copies) }}{% endif %}</span>
         {% else %}
-          <span class="pill in">{{ r.available }} of {{ r.copies }}</span>
+          <span class="pill in">{{ t("pill_available_of", available=r.available, copies=r.copies) }}</span>
         {% endif %}
         {% if r.held_ready or r.waiting_holds %}
-          <span class="isbn">{% if r.held_ready %}{{ r.held_ready }} on hold shelf{% endif %}{% if r.held_ready and r.waiting_holds %} · {% endif %}{% if r.waiting_holds %}{{ r.waiting_holds }} waiting{% endif %}</span>
+          <span class="isbn">{% if r.held_ready %}{{ t("cat_hold_shelf", n=r.held_ready) }}{% endif %}{% if r.held_ready and r.waiting_holds %} · {% endif %}{% if r.waiting_holds %}{{ t("cat_waiting", n=r.waiting_holds) }}{% endif %}</span>
         {% endif %}
       </td>
     </tr>
@@ -53,6 +53,6 @@
 </table>
 </div>
 {% else %}
-<p class="empty">{% if q %}No titles match “{{ q }}”.{% else %}The catalogue is empty.{% endif %}</p>
+<p class="empty">{% if q %}{{ t("cat_no_match", q=q) }}{% else %}{{ t("cat_empty") }}{% endif %}</p>
 {% endif %}
 {% endblock %}
