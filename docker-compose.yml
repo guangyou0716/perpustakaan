@@ -1,0 +1,21 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      PERPUSTAKAAN_STAFF_PASSWORD_HASH: ${PERPUSTAKAAN_STAFF_PASSWORD_HASH:-}
+    volumes:
+      - perpustakaan-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  perpustakaan-data:

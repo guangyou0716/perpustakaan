@@ -98,3 +98,49 @@ jobs:
             e2e/playwright-report/
             e2e/test-results/
           retention-days: 7
+
+  docker:
+    name: Docker build + smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: validate compose config
+        run: docker compose config -q
+      - name: build image
+        run: docker build -t perpustakaan:ci .
+      - name: smoke test container (non-root, read-only rootfs, healthcheck)
+        run: |
+          # Made-up, test-only password for the throwaway CI container (not a secret).
+          HASH="$(printf '%s\n' 'ci-docker-made-up-password' | docker run --rm -i perpustakaan:ci hash-password)"
+          test -n "$HASH"
+          docker volume create perpustakaan-ci-data >/dev/null
+          docker run -d --name perpustakaan-ci \
+            -p 127.0.0.1:8766:8000 \
+            --read-only --tmpfs /tmp \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            -v perpustakaan-ci-data:/data \
+            -e "PERPUSTAKAAN_STAFF_PASSWORD_HASH=$HASH" \
+            perpustakaan:ci \
+            --host 0.0.0.0 --port 8000 --db /data/perpustakaan.db --seed
+          for i in $(seq 1 40); do
+            if docker exec perpustakaan-ci /app/.venv/bin/python -m perpustakaan healthcheck; then
+              break
+            fi
+            sleep 0.5
+          done
+          docker exec perpustakaan-ci /app/.venv/bin/python -m perpustakaan healthcheck
+          test "$(docker exec perpustakaan-ci id -u)" = "10001"
+          test "$(curl -fsS http://127.0.0.1:8766/healthz)" = ok
+          curl -fsS http://127.0.0.1:8766/ | grep -q "10 titles"
+          curl -fsS http://127.0.0.1:8766/static/app.css | grep -q -- "--brand"
+          curl -fsS http://127.0.0.1:8766/staff/login | grep -q 'name="password"'
+          ! curl -fsS http://127.0.0.1:8766/staff/login | grep -q "Staff sign-in is not set up"
+      - name: container logs on failure
+        if: failure()
+        run: docker logs perpustakaan-ci || true
+      - name: cleanup container and volume
+        if: always()
+        run: |
+          docker rm -f perpustakaan-ci >/dev/null 2>&1 || true
+          docker volume rm -f perpustakaan-ci-data >/dev/null 2>&1 || true
